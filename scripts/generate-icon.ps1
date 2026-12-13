@@ -20,8 +20,8 @@ function New-IconFrame([int]$size) {
     $dc = $art.RenderOpen()
     $compact = $size -le 24
     $frame = [Windows.Rect]::new(16, 16, 480, 480)
-    $edge = [Windows.Media.Pen]::new((New-IconGradient '#53656B' '#10151D'), 5)
-    $dc.DrawRoundedRectangle((New-IconGradient '#24363C' '#0B1018' 62), $edge, $frame, 117, 117)
+    $edge = [Windows.Media.Pen]::new((New-IconGradient '#5F607F' '#13131F'), 5)
+    $dc.DrawRoundedRectangle((New-IconGradient '#302A48' '#0C0C17' 62), $edge, $frame, 117, 117)
 
     # An open hexagonal C wrapped around an isolated core. Keep the gap wide at 16 px.
     if ($compact) {
@@ -29,12 +29,12 @@ function New-IconFrame([int]$size) {
     }
     $shell = [Windows.Media.Geometry]::Parse(
         'M 397,143 Q 413,152 413,170 L 413,215 L 338,215 L 338,193 L 256,146 L 161,201 L 161,311 L 256,366 L 338,319 L 338,297 L 413,297 L 413,342 Q 413,360 397,369 L 273,441 Q 256,451 239,441 L 103,362 Q 86,352 86,334 L 86,178 Q 86,160 103,150 L 239,71 Q 256,61 273,71 Z')
-    $dc.DrawGeometry((New-IconGradient '#9CFFE2' '#22DABB' 65), $null, $shell)
-    $dc.DrawGeometry((New-IconGradient '#1AB493' '#29E7C6' 15), $null,
+    $dc.DrawGeometry((New-IconGradient '#E4D7FF' '#B082FF' 65), $null, $shell)
+    $dc.DrawGeometry((New-IconGradient '#7547D8' '#B47CFF' 15), $null,
         [Windows.Media.Geometry]::Parse('M 86,178 L 161,201 L 161,311 L 86,334 Z'))
-    $dc.DrawGeometry((New-IconGradient '#00B8B1' '#64E2FF' 0), $null,
+    $dc.DrawGeometry((New-IconGradient '#8155F4' '#ADC8FF' 0), $null,
         [Windows.Media.Geometry]::Parse('M 86,334 L 161,311 L 256,366 L 338,319 L 338,297 L 413,297 L 413,342 Q 413,360 397,369 L 273,441 Q 256,451 239,441 L 103,362 Q 86,352 86,334 Z'))
-    $dc.DrawGeometry((New-IconGradient '#FFFFFF' '#B6F6EC' 80), $null,
+    $dc.DrawGeometry((New-IconGradient '#FFFFFF' '#D2D6FF' 80), $null,
         [Windows.Media.Geometry]::Parse('M 256,205 L 300,230 L 300,282 L 256,307 L 212,282 L 212,230 Z'))
     if ($compact) { $dc.Pop() }
     $dc.Close()

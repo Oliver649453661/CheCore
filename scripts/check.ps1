@@ -4,8 +4,8 @@ param([switch]$SkipBuild, [switch]$UpdatePreviews)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root 'dist\CheCore.exe'
-$tests = Join-Path $root 'dist\CheCoreTests.exe'
-$work = Join-Path $root 'dist\checks'
+$tests = Join-Path $root '.build_obj\CheCoreTests.exe'
+$work = Join-Path $root '.build_obj\checks'
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 
 if (!$SkipBuild) {

@@ -1,6 +1,6 @@
-#include "../src/d2d_panel.hpp"
-#include "../src/panel_state.hpp"
-#include "../src/tray_icon.hpp"
+#include "panel/app.hpp"
+#include "panel/state.hpp"
+#include "tray/icon.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -49,7 +49,133 @@ bool D2dPanelApp::SelfTest(std::string& report) {
     do {                                                                                                           \
         if (!check((test), #test, __LINE__)) return false;                                                         \
     } while (false)
-    // No daemon, IPC, config files or hardware workers are started in this executable.
+    // No production IPC, config, hardware workers, or firmware APIs in these tests.
+    context = "HID++ transport IDs, feature versions and shell variants";
+    std::array<uint8_t, 16> info{};
+    info[6] = 0x0C;
+    info[7] = 0x40;
+    info[8] = 0x93;
+    info[9] = 0xC0;
+    info[10] = 0x94;
+    constexpr ShellFinish variants[] = {ShellFinish::Black, ShellFinish::White,   ShellFinish::Magenta,
+                                        ShellFinish::Red,   ShellFinish::Unknown, ShellFinish::Unknown};
+    for (unsigned ext = 0; ext < std::size(variants); ++ext) {
+        info[13] = static_cast<uint8_t>(ext);
+        REQUIRE(HidppClient::DecodeIdentity(3, info).Finish() == variants[ext]);
+    }
+    info[13] = 3;
+    REQUIRE(HidppClient::DecodeIdentity(0, info).family == MouseFamily::Unknown);
+    REQUIRE(HidppClient::DecodeIdentity(1, info).Finish() == ShellFinish::Unknown);
+    for (size_t n = 0; n < 14; ++n)
+        REQUIRE(HidppClient::DecodeIdentity(3, std::span(info).first(n)).Finish() == ShellFinish::Unknown);
+    std::swap(info[7], info[9]);
+    std::swap(info[8], info[10]);
+    REQUIRE(HidppClient::DecodeIdentity(2, info).Finish() == ShellFinish::Red);
+    info[7] = 0xC5;
+    info[8] = 0x47;
+    REQUIRE(HidppClient::DecodeIdentity(3, info).family == MouseFamily::Unknown);
+
+    context = "firmware inventory, mixed memory and truncated tables";
+    std::vector<uint8_t> firmware;
+    auto append = [&](unsigned type, std::vector<uint8_t> record, std::initializer_list<std::string_view> values) {
+        record[0] = uint8_t(type);
+        record[1] = uint8_t(record.size());
+        firmware.insert(firmware.end(), record.begin(), record.end());
+        for (auto value : values) {
+            firmware.insert(firmware.end(), value.begin(), value.end());
+            firmware.push_back(0);
+        }
+        firmware.push_back(0);
+    };
+    append(2, {0, 0, 0, 0, 1, 2}, {"Gigabyte Technology Co., Ltd.", "B650M AORUS ELITE AX ICE "});
+    std::vector<uint8_t> cpu(17);
+    cpu[16] = 1;
+    append(4, cpu, {"AMD Ryzen 7 7700 8-Core Processor"});
+    std::vector<uint8_t> dimm(32);
+    dimm[0x12] = 0x22;
+    dimm[0x17] = 1;
+    append(17, dimm, {"Unknown"});
+    dimm[13] = 0x40;
+    append(17, dimm, {"Asgard"});
+    append(17, dimm, {"Asgard"});
+    auto platform = PlatformInfo::Parse(firmware);
+    REQUIRE(platform.aorusIce && platform.cpuLabel == "Ryzen 7 7700");
+    REQUIRE(platform.asgardDdr5 && platform.dimmCount == 2 && platform.moduleGiB == 16);
+    dimm[12] = 0xff;
+    dimm[13] = 0x7f;
+    dimm[29] = 0x80; // extended 32 GiB
+    append(17, dimm, {"Other"});
+    platform = PlatformInfo::Parse(firmware);
+    REQUIRE(!platform.asgardDdr5 && platform.dimmCount == 3 && !platform.moduleGiB);
+    firmware.pop_back();
+    REQUIRE(!PlatformInfo::Parse(firmware).aorusIce);
+    firmware.clear();
+    append(2, {0, 0, 0, 0, 1, 8}, {"Gigabyte", "B650M AORUS ELITE AX ICE"});
+    REQUIRE(!PlatformInfo::Parse(firmware).aorusIce);
+    append(17, dimm, {"Asgard"});
+    REQUIRE(PlatformInfo::Parse(firmware).moduleGiB == 32);
+    firmware[1] = 0;
+    REQUIRE(!PlatformInfo::Parse(firmware).dimmCount);
+
+    context = "device-dependent artwork and reconnect";
+    {
+        D2dPanelApp panel(0, 0, true);
+        panel.PopulateSample();
+        panel._useDwmAcrylic = true;
+        REQUIRE(panel.InitGraphics());
+        auto sample = panel._snap.mouse;
+        REQUIRE(sample.identity.Finish() == ShellFinish::Red);
+        panel._snap.mouse = {};
+        REQUIRE(panel.LayoutAndPaint(false) && panel._brushes.finish == ShellFinish::Unknown);
+        REQUIRE(!panel.Hit(CID_DPI_SLIDER)->enabled);
+        panel._snap.mouse = sample;
+        REQUIRE(panel.LayoutAndPaint(false) && panel._brushes.finish == ShellFinish::Red);
+        REQUIRE(panel.Hit(CID_DPI_SLIDER)->enabled);
+        for (unsigned i = 0; i < std::size(variants); ++i) {
+            panel._snap.mouse.identity.extension = static_cast<uint8_t>(i);
+            REQUIRE(MouseVisualEquals(sample, panel._snap.mouse) == (i == 3));
+            REQUIRE(panel.LayoutAndPaint(false) && panel._brushes.finish == variants[i]);
+        }
+        // An independent DIMM light must change the board illustration, not
+        // only the swatch selector or footer. Turning it off must hide that hue.
+        panel._page = Page::Lighting;
+        panel._config.syncRamWithMotherboard = true;
+        REQUIRE(panel.LayoutAndPaint(false));
+        auto art = [&] {
+            const int first = int((panel._layout.ViewTop() + kHeroTop) * panel._dpi / 96);
+            const int last = int((panel._layout.ViewTop() + kHeroTop + kHeroH) * panel._dpi / 96);
+            auto* bits = static_cast<const uint32_t*>(panel._dibBits);
+            uint64_t hash = 14695981039346656037ULL;
+            for (int y = first; y < last; ++y)
+                for (int x = panel._surfPxW * 2 / 3; x < panel._surfPxW; ++x) {
+                    hash ^= bits[y * panel._surfPxW + x];
+                    hash *= 1099511628211ULL;
+                }
+            return hash;
+        };
+        const auto synced = art();
+        panel._config.syncRamWithMotherboard = false;
+        REQUIRE(panel.LayoutAndPaint(false) && art() != synced);
+        const auto independent = art();
+        panel._config.ramEnabled = false;
+        REQUIRE(panel.LayoutAndPaint(false) && art() != independent);
+        const auto disabled = art();
+        panel._config.ramColorHex = "#FFFFFF";
+        REQUIRE(panel.LayoutAndPaint(false) && art() == disabled);
+        panel._config.mbMode = "Wave";
+        REQUIRE(panel.LayoutAndPaint(false) && art() != disabled);
+        panel._config.mbMode = "Static";
+        panel._config.ramEnabled = true;
+        panel._config.syncRamWithMotherboard = true;
+        REQUIRE(panel.LayoutAndPaint(false) && art() == synced);
+        panel._platform = {};
+        panel._page = Page::Lighting;
+        REQUIRE(panel.LayoutAndPaint(false));
+        REQUIRE(panel.Hit(CID_LIGHT_MASTER_TOGGLE));
+        panel._page = Page::Cooling;
+        REQUIRE(panel.LayoutAndPaint(false));
+    }
+
     for (int dpi : {96, 120, 144, 168, 192, 240}) {
         for (bool dark : {false, true}) {
             D2dPanelApp a(0, 0, true);
@@ -79,6 +205,7 @@ bool D2dPanelApp::SelfTest(std::string& report) {
                     REQUIRE(a.LayoutAndPaint(false));
                     ++frames;
                     REQUIRE(a._layout.MaxScroll() == 0);
+                    REQUIRE(a._heroPixels.capacity() == 0);
                     REQUIRE(a.Hit(CID_PAGE_MOUSE) && a.Hit(CID_PAGE_COOLING) && a.Hit(CID_PAGE_LIGHTING));
                     REQUIRE(bool(a.Hit(CID_DPI_SLIDER)) == (page == Page::Mouse));
                     REQUIRE(bool(a.Hit(CID_FAN_PROFILE_0)) == (page == Page::Cooling));
@@ -304,6 +431,24 @@ bool D2dPanelApp::SelfTest(std::string& report) {
     reader.SetAutoStartState(true);
     REQUIRE(reader.ReadCopy(sample) && sample.mouseCurrentDpi == 4800 && sample.mouseReportRateHz == 1000 &&
             sample.autoStartState == 2 && sample.cpuTempC == 4000);
+
+    context = "mouse identity round trip through shared memory";
+    auto red = a._snap.mouse;
+    red.identity = {MouseFamily::ProXSuperlight, 3};
+    red.connected = true;
+    mouseWriter.WriteMouse(red);
+    REQUIRE(reader.ReadCopy(sample));
+    MouseSnapshot decoded;
+    SnapshotShmClient::DecodeMouse(sample, decoded);
+    REQUIRE(decoded.identity.Finish() == ShellFinish::Red && decoded.currentDpi == red.currentDpi);
+    REQUIRE(decoded.onboardSlot1Dpis[4] == red.onboardSlot1Dpis[4]);
+    sample.mouseFamily = 0; // a v1 daemon with zeroed alignment padding
+    SnapshotShmClient::DecodeMouse(sample, decoded);
+    REQUIRE(decoded.identity.Finish() == ShellFinish::Unknown);
+    mouseWriter.WriteMouse(MouseSnapshot{});
+    REQUIRE(reader.ReadCopy(sample));
+    SnapshotShmClient::DecodeMouse(sample, decoded);
+    REQUIRE(!decoded.connected && decoded.identity.Finish() == ShellFinish::Unknown);
 
     context = "hardware-independent helpers";
     AppConfig cfg;

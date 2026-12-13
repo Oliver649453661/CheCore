@@ -1,17 +1,27 @@
 <p align="center"><img src="assets/CheCore.png" width="88" height="88" alt="CheCore"></p>
 
-<h1 align="center">CheCore 3.0</h1>
+<h1 align="center">CheCore 3.1</h1>
 
 <p align="center">一个 Windows 托盘程序，管理鼠标、散热和灯光。<br>
 C++20 · Win32 · Direct2D · 单个 EXE · 无需安装第三方内核驱动</p>
 
 | 鼠标 | 散热 | 灯光 |
 | :--: | :--: | :--: |
-| [![鼠标灵敏度与板载配置](assets/preview-dark.png)](assets/preview-dark.png) | [![主板温度与风扇通道](assets/preview-cooling.png)](assets/preview-cooling.png) | [![主板灯效与内存同步](assets/preview-lighting.png)](assets/preview-lighting.png) |
+| [![红色 PRO X SUPERLIGHT 与板载配置](assets/preview-light.png)](assets/preview-light.png) | [![处理器温度与风扇通道](assets/preview-cooling-light.png)](assets/preview-cooling-light.png) | [![AORUS ICE 主板与内存灯效](assets/preview-lighting-light.png)](assets/preview-lighting-light.png) |
 
-[浅色鼠标页](assets/preview-light.png) · [浅色散热页](assets/preview-cooling-light.png) · [浅色灯光页](assets/preview-lighting-light.png) · [DPI 精调](assets/preview-dark-expanded.png) · [曲线预览](assets/preview-curve.png) · [独立内存灯](assets/preview-memory.png)
+[深色鼠标页](assets/preview-dark.png) · [深色散热页](assets/preview-cooling.png) · [深色灯光页](assets/preview-lighting.png) · [DPI 精调](assets/preview-dark-expanded.png) · [曲线预览](assets/preview-curve.png) · [独立内存灯](assets/preview-memory.png)
 
 预览由原生面板渲染器生成，使用固定示例数据。实际设备的名称、电量、温度和可用控制项取决于硬件与权限。
+
+## 设备外观
+
+白色与银灰色构成浅色面板的底色，紫色标记当前选择。深色模式保留同一套设备插图。
+
+- **PRO X SUPERLIGHT**　读取鼠标本体的型号和扩展编号，识别已知配色。离线、型号未知或无法确认颜色时显示轮廓。更换过外壳的鼠标仍会报告出厂型号。
+- **B650M AORUS ELITE AX ICE**　识别到对应主板时显示白色主板图。内存条数取自系统固件，灯带颜色取自当前设置。其他主板使用通用图标。
+- **散热**　显示可识别的处理器名称与有转速的风扇数量。扇叶用线稿示意，接口无法判定风扇外壳颜色。
+
+外观识别不写入硬件设置。用 `--probe` 可查看 `platform` 字段和可用的 `mouse.extendedModelId`、`mouse.shellColor`。
 
 ## 从托盘开始
 
@@ -34,7 +44,7 @@ C++20 · Win32 · Direct2D · 单个 EXE · 无需安装第三方内核驱动</p
 
 ## 设备与权限
 
-已验证平台为 Windows 11 x64、Ryzen 7 7700、Gigabyte B650M AORUS ELITE AX ICE（BIOS F41）、Logitech PRO X Wireless 和两条阿斯加特女武神 DDR5。其他硬件需有相同协议支持。仅凭芯片型号不能确认主板寄存器布局兼容。
+已验证平台为 Windows 11 x64、Ryzen 7 7700、Gigabyte B650M AORUS ELITE AX ICE（BIOS F41）、Logitech PRO X SUPERLIGHT 和两条 Asgard 女武神 DDR5。其他硬件需有相同协议支持。仅凭芯片型号不能确认主板寄存器布局兼容。
 
 | 功能 | 接口 | 权限 |
 | --- | --- | --- |
@@ -48,7 +58,7 @@ C++20 · Win32 · Direct2D · 单个 EXE · 无需安装第三方内核驱动</p
 
 ## 编译、检查和升级
 
-在 Windows x64 安装支持 C++20 的 MinGW-w64 GCC 和 binutils。脚本会查找 Rtools45、MSYS2 或 `PATH` 上的工具。以下命令在仓库根目录执行。
+在 Windows x64 安装支持 C++20 的 MinGW-w64 GCC 和 binutils。脚本会查找 Rtools45、MSYS2 或 `PATH` 上的工具。以下命令在仓库根目录执行。源文件位于 `src/core`、`src/hardware`、`src/panel` 和 `src/tray`，测试入口在 `tests`。
 
 ```powershell
 .\build.ps1                          # 增量构建 dist\CheCore.exe
@@ -69,25 +79,34 @@ C++20 · Win32 · Direct2D · 单个 EXE · 无需安装第三方内核驱动</p
 
 ## 性能
 
-在同一台 Windows 11 x64 电脑、144 DPI、同一编译链下，对 `cd864b8` 和 3.0 交替运行九轮 `--bench-ui`。表中为中位数。新面板一次绘制一个页面，旧面板一次绘制所有分区。耗时只计绘图，未计显示器刷新、窗口呈现或硬件通信。
+Windows 11 x64，144 DPI，同一台电脑、同一编译链。3.0（`6688f48`）与 3.1 交替执行 `--bench-ui`，两批共 31 轮。下表列出中位数。首帧从初始化图形开始计时，DWM 布局在内存中绘制。计时不含进程启动、窗口呈现和硬件通信。
 
-| 项目 | 旧版 | 3.0 |
+| 项目 | 3.0 | 3.1 |
 | --- | ---: | ---: |
-| EXE 大小 | 911.0 KiB | 839.0 KiB |
-| 初始化图形并绘制首帧 | 50.13 ms | 39.00 ms |
-| DWM 布局整页重绘 | 5.714 ms | 3.620 ms |
-| DPI 拖动 | 434.2 µs | 326.5 µs |
-| 亮度拖动 | 378.1 µs | 194.8 µs |
-| 回报率分段选择 | 387.1 µs | 281.5 µs |
-| 色值输入 | 313.7 µs | 191.7 µs |
-| 受限视口往返滚动 | 386.4 µs | 150.6 µs |
-| 活跃面板私有内存 | 27.49 MiB | 17.25 MiB |
-| 深度休眠面板工作集 | 180 KiB | 128 KiB |
+| EXE 大小 | 839.0 KiB | 811.0 KiB |
+| 图形初始化及离屏首帧 | 43.80 ms | 45.48 ms |
+| DWM 布局整页重绘 | 3.9555 ms | 3.7691 ms |
+| 离屏整页重绘 | 5.3721 ms | 5.5441 ms |
+| DPI 拖动 | 351.9 µs | 347.0 µs |
+| 亮度拖动 | 212.8 µs | 209.8 µs |
+| 回报率分段选择 | 308.4 µs | 319.9 µs |
+| 色值输入 | 211.2 µs | 206.3 µs |
+| 受限视口往返滚动 | 165.1 µs | 159.0 µs |
+| 活跃面板私有内存 | 17.38 MiB | 16.82 MiB |
+| 活跃面板工作集 | 28.48 MiB | 27.87 MiB |
+| 深度休眠面板私有内存 | 9.77 MiB | 9.87 MiB |
+| 深度休眠面板工作集 | 128 KiB | 128 KiB |
+
+3.1 的 DWM 布局重绘和活跃内存占用降低。离屏首帧增加 1.68 ms，离屏重绘增加 0.172 ms，回报率选择增加 11.5 µs。结果受系统负载影响。
+
+另用 2.0（`cd864b8`）和 3.1 交替测量 11 轮。整页重绘中位数从 6.711 ms 降至 3.831 ms，DPI 拖动从 517.4 µs 降至 371.6 µs，活跃面板私有内存从 28.28 MiB 降至 16.70 MiB。2.0 同时绘制所有分区，3.1 仅绘制当前页。
+
+无线 PRO X SUPERLIGHT 的只读实机对照另测 11 轮。3.0 和 3.1 各成功连接 11 次，冷探测中位数分别为 136.56 ms 和 127.52 ms，连接后的轮询均为 28.00 ms。鼠标休眠时延迟会变化。
 
 工作集与私有内存是两项不同的指标。后台托盘与面板也属于不同进程。面板关闭后退出，托盘继续工作。复测脚本会将原始输出、样本和中位数写到 `dist\bench`。
 
 ```powershell
-.\scripts\benchmark.ps1 -Baseline 'D:\path\to\previous\CheCore.exe' -Rounds 9
+.\scripts\benchmark.ps1 -Baseline 'D:\path\to\previous\CheCore.exe' -Rounds 31
 .\dist\CheCore.exe --bench-backend | Out-String    # 实机探测，结果受权限和无线休眠影响
 .\dist\CheCore.exe --probe --out probe_result.json
 .\dist\CheCore.exe --render-preview example.png dark --page cooling --expanded --dpi 144

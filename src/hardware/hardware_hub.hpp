@@ -1,0 +1,55 @@
+#pragma once
+
+#include "hardware/acpi_wmi.hpp"
+#include "hardware/fan_controller.hpp"
+#include "hardware/hidpp_mouse.hpp"
+#include "hardware/it5702_rgb.hpp"
+#include "hardware/ram_rgb.hpp"
+#include "core/types.hpp"
+#include "core/util.hpp"
+#include <string>
+
+namespace checore {
+
+class HardwareHub {
+public:
+    HardwareHub() : _fans(_wmi), _ramRgb(_wmi) {}
+
+    HidppClient& Mouse() { return _mouse; }
+    AcpiWmiBridge& Wmi() { return _wmi; }
+    It5702RgbController& MotherboardRgb() { return _mbRgb; }
+    SuperIoFanController& Fans() { return _fans; }
+    RamRgbController& RamRgb() { return _ramRgb; }
+
+    MouseSnapshot ReadMouseSnapshot(bool forceRescan = false);
+    SystemSnapshot ReadMotherboardSnapshot(bool forceRescan = false);
+    SystemSnapshot ReadFullSnapshot(bool forceRescan = false);
+
+    bool SetMouseDpi(int dpi, std::string& err);
+    bool SetMouseReportRateHz(int hz, std::string& err);
+    bool SetMouseOnboardMode(bool onboard, std::string& err);
+    bool WriteMouseOnboardSlot1(const int dpiPresets[5], int defaultIndex, int reportRateHz, std::string& err);
+
+    LightingApplyResult ApplyLighting(const LightingRequest& req);
+    bool ApplyFanProfile(const std::string& profileName, const FanChannelConfig customChannels[6], std::string& err);
+    bool SetSingleFanManual(int channelIndex, int percent, std::string& err);
+    bool SetSingleFanCurve(int channelIndex, int startTempC, int fullTempC, int startPercent, std::string& err);
+    void RestoreSafeOnExit();
+    void ShutdownWmi() { _wmi.ShutdownOnCurrentThread(); }
+
+    JsonValue RunFullProbeJson();
+
+private:
+    HidppClient _mouse;
+    AcpiWmiBridge _wmi;
+    It5702RgbController _mbRgb;
+    SuperIoFanController _fans;
+    RamRgbController _ramRgb;
+
+    bool _hasCachedMb = false;
+    It5702Info _cachedMb;
+    bool _hasCachedRam = false;
+    RamRgbSnapshot _cachedRam;
+};
+
+} // namespace checore

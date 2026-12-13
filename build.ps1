@@ -12,7 +12,7 @@ $distDir = Join-Path $root 'dist'
 $objDir = Join-Path $root '.build_obj'
 $iconPath = Join-Path $root 'assets\CheCore.ico'
 $outExe = Join-Path $distDir 'CheCore.exe'
-if ($Tests) { $outExe = Join-Path $distDir 'CheCoreTests.exe' }
+if ($Tests) { $outExe = Join-Path $objDir 'CheCoreTests.exe' }
 
 # Locate MinGW-w64 GCC 14+ (prefers local D:\R\rtools45 static posix toolchain, falls back to PATH)
 $toolchainBin = $null
@@ -50,7 +50,7 @@ if (-not (Test-Path $iconPath)) {
 New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 New-Item -ItemType Directory -Path $objDir -Force | Out-Null
 
-$sources = @(Get-ChildItem -Path $srcDir -Filter '*.cpp' | Sort-Object Name | ForEach-Object { $_.FullName })
+$sources = @(Get-ChildItem -LiteralPath $srcDir -Filter '*.cpp' -File -Recurse | Sort-Object FullName | ForEach-Object { $_.FullName })
 if ($Tests) {
   $sources = @($sources | Where-Object { [IO.Path]::GetFileName($_) -ne 'main.cpp' })
   $sources += Join-Path $root 'tests\native_tests.cpp'
@@ -62,7 +62,7 @@ if ($sources.Count -eq 0) { throw "No C++ source files found in $srcDir" }
 $lto = if ($objDir -match '\s' -or !(Get-Command make.exe -ErrorAction SilentlyContinue)) { '-flto=1' } else { '-flto=auto' }
 $cxxFlags = @(
   '-std=c++20',
-  '-O3',
+  '-O2',
   $lto,
   '-fno-rtti',
   '-Wall',
@@ -117,13 +117,16 @@ try {
 
   # Hash the small set of project headers and each translation unit independently.
   # Missing objects, changed flags, toolchain or headers invalidate the cache.
-  $headers = Get-ChildItem -LiteralPath $srcDir -Filter '*.hpp' | Sort-Object Name
+  $headers = Get-ChildItem -LiteralPath $srcDir -Filter '*.hpp' -File -Recurse | Sort-Object FullName
   $key = @($compiler, (Get-Item -LiteralPath $compiler).LastWriteTimeUtc.Ticks,
            ($cxxFlags -join ' '), (Get-FileHash -LiteralPath $PSCommandPath).Hash,
-           (($headers | Get-FileHash | ForEach-Object { $_.Hash }) -join ',')) -join '|'
+           (($headers | ForEach-Object { $_.FullName.Substring($root.Length) + (Get-FileHash -LiteralPath $_.FullName).Hash }) -join ',')) -join '|'
   $objects = @()
   $pending = foreach ($file in $sources) {
-    $obj = Join-Path $objDir ([IO.Path]::GetFileNameWithoutExtension($file) + '.o')
+    # Mirror source folders so identically named files cannot collide.
+    $relative = $file.Substring($root.Length + 1)
+    $obj = Join-Path $objDir ([IO.Path]::ChangeExtension($relative, 'o'))
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($obj)) | Out-Null
     $objects += $obj
     $stamp = "$obj.key"
     $hash = "$key|$((Get-FileHash -LiteralPath $file).Hash)"
@@ -144,7 +147,7 @@ try {
         $opt.UseShellExecute = $false
         $opt.CreateNoWindow = $true
         $opt.RedirectStandardError = $true
-        $opt.Arguments = ($cxxFlags -join ' ') + ' -c "' + $unit.Source + '" -o "' + $unit.Object + '.tmp"'
+        $opt.Arguments = ($cxxFlags -join ' ') + ' -Isrc -c "' + $unit.Source + '" -o "' + $unit.Object + '.tmp"'
         $process = [Diagnostics.Process]::Start($opt)
         $running += [PSCustomObject]@{ P=$process; Unit=$unit; Errors=$process.StandardError.ReadToEndAsync() }
       }
@@ -163,13 +166,16 @@ try {
     }
     if ($failed) { throw 'C++ compilation failed. See the diagnostics above.' }
   }
-  $tmpExe = "$outExe.new"
+  # Keep dist for the finished program. Link and back up within the
+  # project-local build cache, on the same volume as the destination.
+  $leaf = [IO.Path]::GetFileName($outExe)
+  $tmpExe = Join-Path $objDir "$leaf.new"
   $allArgs = $cxxFlags + $objects + @($resObj) + $ldFlags + @('-o', $tmpExe) + $sysLibs
   & $compiler @allArgs
   if ($LASTEXITCODE -ne 0) { throw "Link failed ($LASTEXITCODE)" }
   # Never delete the last good executable if a build or file replacement fails.
   if (Test-Path -LiteralPath $outExe) {
-    [IO.File]::Replace($tmpExe, $outExe, "$outExe.prev")
+    [IO.File]::Replace($tmpExe, $outExe, (Join-Path $objDir "$leaf.prev"))
   } else {
     [IO.File]::Move($tmpExe, $outExe)
   }

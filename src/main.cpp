@@ -1,8 +1,8 @@
-#include "d2d_panel.hpp"
-#include "hardware_hub.hpp"
-#include "tray_daemon.hpp"
-#include "types.hpp"
-#include "util.hpp"
+#include "panel/app.hpp"
+#include "hardware/hardware_hub.hpp"
+#include "tray/daemon.hpp"
+#include "core/types.hpp"
+#include "core/util.hpp"
 #include <windows.h>
 #include <shellapi.h>
 #include <cmath>
