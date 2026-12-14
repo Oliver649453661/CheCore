@@ -10,6 +10,7 @@
 #include <iterator>
 #include <memory>
 #include <string_view>
+#include <span>
 
 namespace checore {
 using namespace panel;
@@ -638,6 +639,15 @@ bool D2dPanelApp::EnsureSurface(int pxW, int pxH) {
     return EnsureRenderTarget();
 }
 
+void D2dPanelApp::BrushCache::ReleaseTheme() {
+    if (hero) hero->Release();
+    if (glow) glow->Release();
+    if (spectrum) spectrum->Release();
+    hero = nullptr;
+    glow = nullptr;
+    spectrum = nullptr;
+}
+
 void D2dPanelApp::BrushCache::Release() {
     auto drop = [](auto*& brush) {
         if (brush) {
@@ -645,23 +655,23 @@ void D2dPanelApp::BrushCache::Release() {
             brush = nullptr;
         }
     };
-    drop(hero);
+    ReleaseTheme();
     drop(ceramic);
     drop(mouseBody);
     drop(mouseKeys);
-    drop(spectrum);
-    drop(glow);
 }
 
 void D2dPanelApp::EnsureBrushCache() {
     const auto finish = _snap.mouse.connected ? _snap.mouse.identity.Finish() : ShellFinish::Unknown;
-    if (_brushes.hero && _brushes.dark == _isDark && _brushes.finish == finish) return;
-    _brushes.Release();
-    _brushes.dark = _isDark;
-    _brushes.finish = finish;
+    if (_brushes.hero && _brushes.glow && _brushes.finish == finish) return;
+    if (_brushes.finish != finish) {
+        _brushes.Release();
+        _brushes.finish = finish;
+    }
     const auto& p = GetPalette();
-    auto stops = [&](std::initializer_list<Color> colors) {
+    auto stops = [&](std::span<const Color> colors) -> ID2D1GradientStopCollection* {
         D2D1_GRADIENT_STOP data[8]{};
+        if (colors.size() < 2 || colors.size() > std::size(data)) return nullptr;
         size_t i = 0;
         for (Color c : colors) {
             data[i] = {float(i) / (colors.size() - 1), D2D1::ColorF(c & 0xffffff, float(c >> 24) / 255)};
@@ -671,37 +681,41 @@ void D2dPanelApp::EnsureBrushCache() {
         _rt->CreateGradientStopCollection(data, static_cast<UINT>(i), &collection);
         return collection;
     };
-    auto linear = [&](ID2D1LinearGradientBrush*& brush, std::initializer_list<Color> colors) {
+    auto linear = [&](ID2D1LinearGradientBrush*& brush, std::span<const Color> colors) {
+        if (brush) return;
         if (auto* collection = stops(colors)) {
             _rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0, 0}, {1, 1}), collection, &brush);
             collection->Release();
         }
     };
-    linear(_brushes.hero, {p.heroStart, p.heroEnd});
-    linear(_brushes.ceramic, {0xFFACB5C9, 0xFFEFF3F8, 0xFFFFFFFF, 0xFFE1E3F2, 0xFF98A3B7});
-    linear(_brushes.spectrum, {0xFFFE8D8D, 0xFFFFBB60, 0xFFA6E67F, 0xFF51EECA, 0xFF56B9FB, 0xFF908AFB, 0xFFF684E7});
+    linear(_brushes.hero, std::array{p.heroStart, p.heroEnd});
+    linear(_brushes.ceramic, std::array{0xFFACB5C9, 0xFFEFF3F8, 0xFFFFFFFF, 0xFFE1E3F2, 0xFF98A3B7});
+    linear(_brushes.spectrum, theme::Spectrum(_isDark));
     switch (finish) {
     case ShellFinish::Red:
-        linear(_brushes.mouseBody,
-               {0xFFB70D22, 0xFFED263B, 0xFFF23D4B, 0xFFED253B, 0xFFDA0B24, 0xFFB8051A, 0xFF970313, 0xFFB51526});
-        linear(_brushes.mouseKeys, {0xFFE82337, 0xFFF6364A, 0xFFEF2A40, 0xFFDD0B29, 0xFFCD0322, 0xFFBD081F});
+        linear(_brushes.mouseBody, std::array{0xFFB70D22, 0xFFED263B, 0xFFF23D4B, 0xFFED253B, 0xFFDA0B24,
+                                              0xFFB8051A, 0xFF970313, 0xFFB51526});
+        linear(_brushes.mouseKeys,
+               std::array{0xFFE82337, 0xFFF6364A, 0xFFEF2A40, 0xFFDD0B29, 0xFFCD0322, 0xFFBD081F});
         break;
     case ShellFinish::White:
-        linear(_brushes.mouseBody, {0xFFB8BBC5, 0xFFF3F3F8, 0xFFFFFFFF, 0xFFE5E7F1, 0xFFA0A8B6});
-        linear(_brushes.mouseKeys, {0xFFEDEFF4, 0xFFFFFFFF, 0xFFF9FAFB, 0xFFDADDE7});
+        linear(_brushes.mouseBody, std::array{0xFFB8BBC5, 0xFFF3F3F8, 0xFFFFFFFF, 0xFFE5E7F1, 0xFFA0A8B6});
+        linear(_brushes.mouseKeys, std::array{0xFFEDEFF4, 0xFFFFFFFF, 0xFFF9FAFB, 0xFFDADDE7});
         break;
     case ShellFinish::Black:
-        linear(_brushes.mouseBody, {0xFF15161B, 0xFF36383F, 0xFF292A30, 0xFF121318, 0xFF07080A});
-        linear(_brushes.mouseKeys, {0xFF292A31, 0xFF3F414A, 0xFF2B2C31, 0xFF131417});
+        linear(_brushes.mouseBody, std::array{0xFF15161B, 0xFF36383F, 0xFF292A30, 0xFF121318, 0xFF07080A});
+        linear(_brushes.mouseKeys, std::array{0xFF292A31, 0xFF3F414A, 0xFF2B2C31, 0xFF131417});
         break;
     case ShellFinish::Magenta:
-        linear(_brushes.mouseBody, {0xFFAF0F61, 0xFFF13990, 0xFFEB1F82, 0xFFB6085F, 0xFF90074F});
-        linear(_brushes.mouseKeys, {0xFFDA237B, 0xFFF13D9C, 0xFFE82287, 0xFFB70C64});
+        linear(_brushes.mouseBody, std::array{0xFFAF0F61, 0xFFF13990, 0xFFEB1F82, 0xFFB6085F, 0xFF90074F});
+        linear(_brushes.mouseKeys, std::array{0xFFDA237B, 0xFFF13D9C, 0xFFE82287, 0xFFB70C64});
         break;
     case ShellFinish::Unknown:
         break;
     }
-    if (auto* collection = stops({p.heroGlow, (p.heroGlow & 0xffffff) | 0x58000000, p.heroGlow & 0xffffff})) {
+    if (_brushes.glow) return;
+    const Color glow[] = {p.heroGlow, (p.heroGlow & 0xffffff) | 0x58000000, p.heroGlow & 0xffffff};
+    if (auto* collection = stops(glow)) {
         _rt->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties({0, 0}, {0, 0}, 1, 1), collection,
                                        &_brushes.glow);
         collection->Release();
@@ -709,7 +723,8 @@ void D2dPanelApp::EnsureBrushCache() {
 }
 
 bool D2dPanelApp::RenderPreviewToPng(const std::wstring& pngPath, const std::string& forceTheme,
-                                     bool expandedDrawers, double dpi, Page page, bool offline) {
+                                     bool expandedDrawers, double dpi, Page page, bool offline,
+                                     const std::string& color) {
     D2dPanelApp app(0, 0, true);
     app._offscreenMode = true;
     app._dpi = (float)dpi;
@@ -720,6 +735,10 @@ bool D2dPanelApp::RenderPreviewToPng(const std::wstring& pngPath, const std::str
 
     app._page = page;
     app.PopulateSample(offline);
+    if (color == "off")
+        app._config.lightsEnabled = false;
+    else if (!color.empty())
+        app._hexEditText = app._config.mbColorHex = color;
     if (expandedDrawers) {
         app._fanDrawerOpen = page == Page::Cooling && !offline;
         app._dpiFineTuneOpen = page == Page::Mouse;

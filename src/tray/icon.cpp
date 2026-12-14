@@ -22,15 +22,27 @@ bool Bolt(float x, float y) {
 
 } // namespace
 
-void RasterizeBattery(uint32_t* out, int size, const MouseSnapshot& mouse, int lowThreshold, bool lightTaskbar) {
+uint64_t BatteryIconKey(const MouseSnapshot& mouse, int lowThreshold, bool lightTaskbar, theme::Lights lights) {
+    const uint64_t flags =
+        unsigned(mouse.connected) | (unsigned(mouse.hasBattery) << 1) | (unsigned(lightTaskbar) << 2);
+    return flags | (uint64_t(uint8_t(mouse.batteryPercent)) << 8) | (uint64_t(uint8_t(mouse.chargingState)) << 16) |
+           (uint64_t(uint8_t(lowThreshold)) << 24) | (uint64_t(lights.Primary()) << 32) |
+           (uint64_t(lights.Spectrum()) << 3);
+}
+
+void RasterizeBattery(uint32_t* out, int size, const MouseSnapshot& mouse, int lowThreshold, bool lightTaskbar,
+                      theme::Lights lights) {
     const bool known = mouse.connected && mouse.hasBattery;
     const int pct = known ? std::clamp(mouse.batteryPercent, 0, 100) : 0;
     const bool charging = known && mouse.IsCharging();
     const bool low = known && !charging && pct <= lowThreshold;
-    const uint32_t frame = lightTaskbar ? 0xFF172633u : 0xFFEBF4FAu;
-    const uint32_t signal =
-        low ? (lightTaskbar ? 0xFFC71F3D : 0xFFFF7086) : (lightTaskbar ? 0xFF7436BC : 0xFFCA9EFF);
-    const uint32_t sign = lightTaskbar ? 0xFFFFFFFF : 0xFF0B2225;
+    // A red light must not look like a warning. Only a low battery colors
+    // the whole outline, which remains visible even at zero percent.
+    const auto accent = theme::MakeSignal(lights.Primary(), !lightTaskbar);
+    const auto* band = !low && lights.Spectrum() ? &theme::Spectrum(!lightTaskbar) : nullptr;
+    const uint32_t signal = low ? (lightTaskbar ? 0xFFC71F3D : 0xFFFF7086) : accent.fill;
+    const uint32_t frame = low ? signal : (lightTaskbar ? 0xFF172633u : 0xFFEBF4FAu);
+    const uint32_t sign = band ? (lightTaskbar ? 0xFFFFFFFF : 0xFF000000) : accent.onFill;
     const float level = std::max(2.0f, 14.75f * pct / 100);
     const float step = 24.0f / size;
     constexpr int samples = 4, count = samples * samples;
@@ -47,8 +59,13 @@ void RasterizeBattery(uint32_t* out, int size, const MouseSnapshot& mouse, int l
                         c = frame;
                     else if (Inside(x, y, 22, 8.6f, 24, 15.4f, 1))
                         c = frame;
-                    else if (pct && Inside(x, y, 3.4f, 7.25f, 3.4f + level, 16.75f, std::min(level / 2, 1.5f)))
-                        c = signal;
+                    else if (pct && Inside(x, y, 3.4f, 7.25f, 3.4f + level, 16.75f, std::min(level / 2, 1.5f))) {
+                        if (band) {
+                            const auto stop = size_t((x - 3.4f) * band->size() / level);
+                            c = (*band)[std::min(stop, band->size() - 1)];
+                        } else
+                            c = signal;
+                    }
                     if (charging && Bolt(x, y)) c = x <= 3.4f + level && y >= 7.25f && y <= 16.75f ? sign : frame;
                     if (!known && y >= 8 && y <= 16) {
                         if (mouse.connected) {
@@ -71,7 +88,7 @@ void RasterizeBattery(uint32_t* out, int size, const MouseSnapshot& mouse, int l
     }
 }
 
-HICON CreateBatteryTrayIcon(const MouseSnapshot& mouse, int lowThreshold, bool lightTaskbar) {
+HICON CreateBatteryTrayIcon(const MouseSnapshot& mouse, int lowThreshold, bool lightTaskbar, theme::Lights lights) {
     const int size = std::clamp(GetSystemMetrics(SM_CXSMICON), 16, 48);
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -86,7 +103,7 @@ HICON CreateBatteryTrayIcon(const MouseSnapshot& mouse, int lowThreshold, bool l
         if (bmp) DeleteObject(bmp);
         return nullptr;
     }
-    RasterizeBattery(static_cast<uint32_t*>(data), size, mouse, lowThreshold, lightTaskbar);
+    RasterizeBattery(static_cast<uint32_t*>(data), size, mouse, lowThreshold, lightTaskbar, lights);
     ICONINFO icon{};
     icon.fIcon = TRUE;
     icon.hbmColor = bmp;

@@ -270,6 +270,40 @@ void D2dPanelApp::SyncLiveSlidersFromState() {
 // Input & Command Handlers
 // =============================================================================
 
+void D2dPanelApp::ReloadLighting() {
+    if (_demo || _closing || !_mbQSignal.Valid()) return;
+    {
+        std::lock_guard<std::mutex> lk(_mbQMutex);
+        _mbQ.push([this, generation = _lightWriteGen.load()] {
+            PostUi([this, generation, saved = AppConfig::Load()] { AcceptSavedLighting(saved, generation); });
+        });
+    }
+    SetEvent(_mbQSignal.Get());
+}
+
+void D2dPanelApp::AcceptSavedLighting(const AppConfig& saved, uint64_t generation) {
+    // A newer panel edit takes priority over an in-flight CLI refresh.
+    if (_closing || generation != _lightWriteGen.load()) return;
+    _config.lightsEnabled = saved.lightsEnabled;
+    _config.mbColorHex = saved.mbColorHex;
+    _config.mbMode = saved.mbMode;
+    _config.mbBrightness = saved.mbBrightness;
+    _config.mbSpeed = saved.mbSpeed;
+    _config.ramEnabled = saved.ramEnabled;
+    _config.syncRamWithMotherboard = saved.syncRamWithMotherboard;
+    _config.ramColorHex = saved.ramColorHex;
+    _config.ramMode = saved.ramMode;
+    _config.ramBrightness = saved.ramBrightness;
+    _config.ramSpeed = saved.ramSpeed;
+    if (_focusedInput != CID_LIGHT_HEX_INPUT) _hexEditText = saved.mbColorHex;
+    if (_draggingSlider != CID_LIGHT_BRI_SLIDER) _liveBri = saved.mbBrightness;
+    if (_draggingSlider != CID_LIGHT_SPD_SLIDER) _liveSpd = saved.mbSpeed;
+    if (_draggingSlider != CID_RAM_BRI_SLIDER) _liveRamBri = saved.ramBrightness;
+    if (saved.mbBrightness > 0) _lastLitBrightness = saved.mbBrightness;
+    _confirmLightVisible = false;
+    RequestPaint();
+}
+
 void D2dPanelApp::QueueConfigSave() {
     _config.Normalize();
     if (_demo) return;

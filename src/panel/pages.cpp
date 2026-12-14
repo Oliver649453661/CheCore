@@ -7,12 +7,12 @@ using namespace panel;
 void D2dPanelApp::Painter::Header() {
     const float top = bounds.top;
     if (Visible(x, top, kContentW, 54)) {
-        Icon(Glyph::Brand, x, top + 15, 25, p.accent);
+        Icon(Glyph::Brand, x, top + 15, 25, p.main.fill);
         Icon(Glyph::Core, x, top + 15, 25, p.ink);
         Text(L"CheCore", app._tfBrand, x + 33, top + 10, 92, 34, p.ink);
         if (app._platform.aorusIce) {
             for (int j = 0; j < 3; ++j)
-                Line(x + 118 + j * 3.8f, top + 32, x + 122 + j * 3.8f, top + 23, Alpha(p.accent, 95 + j * 55),
+                Line(x + 118 + j * 3.8f, top + 32, x + 122 + j * 3.8f, top + 23, Alpha(p.main.fill, 95 + j * 55),
                      1.7f);
             Text(L"AORUS ICE", app._tfMonoXs, x + 136, top + 14, 85, 27, p.muted);
         }
@@ -52,7 +52,13 @@ void D2dPanelApp::Painter::Header() {
         float stretch = 0, glow = 0;
         float pos = app._pageIndicator.Position(int(app._page), dt, animate, moving, stretch, glow, app._paintSeq);
         float half = 35 * (1 + stretch);
-        Box(x + step * (pos + 0.5f) - half, base - 3, half * 2, 3, 1.5f, p.accent);
+        const float left = x + step * (pos + 0.5f) - half;
+        if (auto* band = app._brushes.spectrum; p.lights.Spectrum() && band) {
+            band->SetStartPoint({left, base});
+            band->SetEndPoint({left + half * 2, base});
+            rt->FillRoundedRectangle(D2D1::RoundedRect({left, base - 3, left + half * 2, base}, 1.5f, 1.5f), band);
+        } else
+            Box(left, base - 3, half * 2, 3, 1.5f, p.main.fill);
         if (moving) InMotion(x, base - 4, kContentW, 4);
     }
 }
@@ -69,6 +75,7 @@ void D2dPanelApp::Painter::Footer() {
               : app._footerTone == 2 ? p.amber
               : app._footerTone == 3 ? p.error
                                      : p.muted;
+    bool positive = app._footerTone == 1;
     std::wstring dynamicStatus;
     std::wstring_view status = app._footerStatus;
     if (status.empty()) {
@@ -99,12 +106,13 @@ void D2dPanelApp::Painter::Footer() {
             ready = snap.mouse.connected;
             status = ready ? L"鼠标已连接" : L"鼠标已离线";
         }
+        positive = ready;
         c = ready ? p.accent : p.muted;
     }
     const auto shortened = status.size() > 20 ? std::wstring(status.substr(0, 19)) + L"…" : std::wstring{};
     Text(shortened.empty() ? status : std::wstring_view(shortened), app._tfSmall, x + 114, t, kContentW - 128,
          kFooterH, c, Right);
-    Dot(x + kContentW - 4, t + 24, 3, c);
+    Dot(x + kContentW - 4, t + 24, 3, positive ? p.main.fill : c);
 }
 
 void D2dPanelApp::Painter::Confirm(float top, bool mouse) {
@@ -282,7 +290,7 @@ void D2dPanelApp::Painter::CoolingPage() {
         Text(duty, app._tfMonoSm, l + 108, t + 30, tileW - 120, 26, p.secondary, Right);
         float ratio = ch.isPresent ? ClampF(ch.effectivePercent / 100.0f, 0, 1) : 0;
         Box(l + 12, t + 65, tileW - 24, 4, 2, p.rail);
-        Box(l + 12, t + 65, (tileW - 24) * ratio, 4, 2, ratio >= 0.85f ? p.amber : p.accent);
+        Box(l + 12, t + 65, (tileW - 24) * ratio, 4, 2, ratio >= 0.85f ? p.amber : p.main.fill);
     }
     if (!count)
         Text(L"未检测到转速，选择「全部通道」查看插座", app._tfBody, x, y + kFanListY, kContentW, 70, p.muted,
@@ -340,26 +348,40 @@ void D2dPanelApp::Painter::LightingPage() {
     const bool board = app._snap.motherboardRgb.connected;
     const bool ram = app._snap.ramRgb.available && app._snap.isAdmin;
     const bool synced = c.syncRamWithMotherboard;
-    Caption(Glyph::Light, L"主板灯效", y + 144);
-    Button(CID_LIGHT_SAVE_FLASH, right - 100, y + 142, 100, 29, L"写入闪存", Glyph::Save, false, board,
-           L"写入主板闪存，断电后保留");
-    std::array<Option, 5> modes;
-    int selected = -1;
-    for (int i = 0; i < 5; ++i) {
-        modes[i] = {kMbModeLabelsW[i]};
-        if (_stricmp(c.mbMode.c_str(), kMbModeIds[i]) == 0) selected = i;
-    }
-    Segments(CID_LIGHT_MODE_0, x, y + 177, kContentW, 34, modes, c.lightsEnabled ? selected : -1, app._tfBody,
-             &app._lightModeLens);
     const float offset = app._confirmLightVisible ? kConfirmH : 0;
-    if (app._confirmLightVisible) Confirm(y + 221, false);
     const float t = y + 230 + offset;
-    Swatches(CID_LIGHT_SWATCH_0, x, t, kContentW - 133, c.mbColorHex, true);
-    Input(CID_LIGHT_HEX_INPUT, right - 118, t, 80);
-    Button(CID_LIGHT_HEX_APPLY, right - 32, t, 32, 30, {}, Glyph::Check, app._focusedInput == CID_LIGHT_HEX_INPUT,
-           true, L"应用颜色");
+    // The first pass records every hit. Later tiles can skip entire rows,
+    // including the mode lookup during typing and brightness changes.
+    if (record || Row(y + 142, 30)) {
+        Caption(Glyph::Light, L"主板灯效", y + 144);
+        Button(CID_LIGHT_SAVE_FLASH, right - 100, y + 142, 100, 29, L"写入闪存", Glyph::Save, false, board,
+               L"写入主板闪存，断电后保留");
+    }
+    const bool modesVisible = record || Row(y + 177, 34);
+    int selected = -1;
+    if (modesVisible || Row(t + 80, 24)) {
+        for (int i = 0; i < 5; ++i)
+            if (_stricmp(c.mbMode.c_str(), kMbModeIds[i]) == 0) {
+                selected = i;
+                break;
+            }
+    }
+    if (modesVisible) {
+        std::array<Option, 5> modes;
+        for (int i = 0; i < 5; ++i) modes[i] = {kMbModeLabelsW[i]};
+        Segments(CID_LIGHT_MODE_0, x, y + 177, kContentW, 34, modes, c.lightsEnabled ? selected : -1, app._tfBody,
+                 &app._lightModeLens);
+    }
+    if (app._confirmLightVisible && (record || Row(y + 221, 54))) Confirm(y + 221, false);
+    if (record || Row(t, 30)) {
+        Swatches(CID_LIGHT_SWATCH_0, x, t, kContentW - 133, c.mbColorHex, true);
+        Input(CID_LIGHT_HEX_INPUT, right - 118, t, 80);
+        Button(CID_LIGHT_HEX_APPLY, right - 32, t, 32, 30, {}, Glyph::Check,
+               app._focusedInput == CID_LIGHT_HEX_INPUT, true, L"应用颜色");
+    }
 
     auto slider = [&](ControlId id, float top, std::wstring_view name, int value, bool speed, bool enabled) {
+        if (!record && !Row(top, 24)) return;
         Text(name, app._tfBody, x, top, 54, 24, enabled ? p.secondary : p.muted);
         Slider(id, x + 54, top, kContentW - 102, speed ? (value - 1) / 5.0f : value / 100.0f, enabled);
         if (Row(top, 24))

@@ -56,18 +56,18 @@ Copy-Item -LiteralPath $exe -Destination $previewExe -Force
 $cases = @(
     @('mouse',    'dark',  'preview-dark.png'),
     @('mouse',    'light', 'preview-light.png'),
-    @('mouse',    'dark',  'preview-dark-expanded.png','--expanded'),
-    @('cooling',  'dark',  'preview-cooling.png'),
-    @('cooling',  'light', 'preview-cooling-light.png'),
-    @('cooling',  'dark',  'preview-curve.png','--expanded'),
-    @('lighting', 'dark',  'preview-lighting.png'),
-    @('lighting', 'light', 'preview-lighting-light.png'),
-    @('lighting', 'dark',  'preview-memory.png','--expanded')
+    @('mouse',    'dark',  'preview-dark-expanded.png','--expanded','--color','#2563EB'),
+    @('cooling',  'dark',  'preview-cooling.png','--color','#38BDF8'),
+    @('cooling',  'light', 'preview-cooling-light.png','--color','#38BDF8'),
+    @('cooling',  'dark',  'preview-curve.png','--expanded','--color','#EF4444'),
+    @('lighting', 'dark',  'preview-lighting.png','--color','#22C55E'),
+    @('lighting', 'light', 'preview-lighting-light.png','--color','#22C55E'),
+    @('lighting', 'dark',  'preview-memory.png','--expanded','--color','#F59E0B')
 )
 foreach ($case in $cases) {
     $path = Join-Path $work $case[2]
     $options = @('--render-preview',$path,$case[1],'--page',$case[0])
-    if ($case.Count -gt 3) { $options += $case[3] }
+    if ($case.Count -gt 3) { $options += $case[3..($case.Count-1)] }
     $result = Invoke-Checked $previewExe $options
     if ($result -notmatch '^RENDERED_OK' -or (Get-Item -LiteralPath $path).Length -lt 1024) { throw "Render failed $path" }
     if ($UpdatePreviews) { Copy-Item -LiteralPath $path -Destination (Join-Path $root 'assets') -Force }
@@ -75,10 +75,18 @@ foreach ($case in $cases) {
 $null = Invoke-Checked $previewExe @('--render-preview',(Join-Path $work 'offline.png'),'dark','--offline','--dpi','120')
 $null = Invoke-Checked $previewExe @('--render-preview',(Join-Path $work 'invalid.png'),'dark','--page','invalid') 2
 $null = Invoke-Checked $previewExe @('--render-preview',(Join-Path $work 'invalid.png'),'dark','--dpi','0') 2
+$null = Invoke-Checked $previewExe @('--render-preview',(Join-Path $work 'invalid.png'),'dark','--color','red') 2
+$null = Invoke-Checked $previewExe @('--render-preview',(Join-Path $work 'invalid.png'),'dark','--color') 2
+$colors = foreach ($color in 'ffffff','#000000','#22c55e','off') {
+    $png = Join-Path $work ("theme-" + $color.TrimStart('#') + ".png")
+    $null = Invoke-Checked $previewExe @('--render-preview',$png,'light','--page','mouse','--color',$color)
+    (Get-FileHash -LiteralPath $png).Hash
+}
+if (@($colors | Sort-Object -Unique).Count -ne 4) { throw 'Changing the light did not change the mouse page' }
 foreach ($name in 'config.json','bios_baseline.json') {
     if (Test-Path -LiteralPath (Join-Path $work $name)) { throw "Offline checks created unexpected file $name" }
 }
-Write-Host "PASS theme, page, DPI, offline and expanded previews"
+Write-Host "PASS light colors, themes, pages, DPI, offline and expanded previews"
 $bench = Invoke-Checked $previewExe @('--bench-ui')
 if ($bench -notmatch 'OK_LIVE' -or $bench -notmatch 'wakeOk=YES' -or $bench -notmatch 'GfxDlls_Hibernated:\s+NONE') {
     throw "Wake or render failure. $bench"

@@ -117,6 +117,165 @@ bool D2dPanelApp::SelfTest(std::string& report) {
     firmware[1] = 0;
     REQUIRE(!PlatformInfo::Parse(firmware).dimmCount);
 
+    context = "light selection, off state and brightness independence";
+    {
+        AppConfig lights;
+        lights.mbColorHex = "#A855F7";
+        lights.ramColorHex = "#38BDF8";
+        lights.mbBrightness = 10;
+        const auto selected = theme::Lights::FromConfig(lights);
+        REQUIRE(selected.Primary() == 0xFFA855F7 && selected.ram == selected.board);
+        for (const char* mode : {"Cycle", "ColorCycle", "Wave", "Rainbow"}) {
+            lights.mbMode = mode;
+            const auto cycle = theme::Lights::FromConfig(lights);
+            REQUIRE(cycle.Spectrum() && cycle.ramSpectrum && cycle.Primary() == selected.board);
+        }
+        lights.mbMode = "Static";
+        lights.mbBrightness = 100;
+        REQUIRE(theme::Lights::FromConfig(lights) == selected);
+        lights.mbBrightness = 0;
+        REQUIRE(theme::Lights::FromConfig(lights).Primary() == 0);
+        lights.syncRamWithMotherboard = false;
+        REQUIRE(theme::Lights::FromConfig(lights).Primary() == 0xFF38BDF8);
+        lights.ramEnabled = false;
+        REQUIRE(theme::Lights::FromConfig(lights).Primary() == 0);
+        lights.ramEnabled = true;
+        lights.mbBrightness = 10;
+        auto separate = theme::Lights::FromConfig(lights);
+        REQUIRE(separate.Primary() == selected.board && separate.ram == 0xFF38BDF8);
+        lights.SetLightsEnabled(false);
+        REQUIRE(theme::Lights::FromConfig(lights) == theme::Lights{});
+        lights.SetLightsEnabled(true);
+        REQUIRE(theme::Lights::FromConfig(lights) == separate);
+        lights.mbMode = "Off";
+        REQUIRE(theme::Lights::FromConfig(lights).Primary() == separate.ram);
+        lights.ramMode = "off";
+        REQUIRE(theme::Lights::FromConfig(lights).Primary() == 0);
+        lights.mbMode = "Static";
+        lights.mbColorHex = "#000000";
+        REQUIRE(theme::Lights::FromConfig(lights).Primary() == 0xFF000000);
+        REQUIRE(theme::FromHex("a1b2c3") == 0xFFA1B2C3);
+    }
+
+    // Independently check the actual 8-bit colors, including nearly white,
+    // nearly black and strongly saturated lights. Text and indicators have
+    // different contrast requirements and only the strip gets the raw hue.
+    auto contrast = [](uint32_t a, uint32_t b) {
+        auto brightness = [](uint32_t c) {
+            auto channel = [c](int shift) {
+                double x = double((c >> shift) & 255) / 255;
+                return x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4);
+            };
+            return 0.05 + 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
+        };
+        const auto x = brightness(a), y = brightness(b);
+        return std::max(x, y) / std::min(x, y);
+    };
+    for (bool dark : {false, true}) {
+        const auto reference = theme::MakePalette({}, dark);
+        constexpr unsigned levels[] = {0, 1, 32, 64, 96, 128, 160, 192, 224, 254, 255};
+        for (auto r : levels)
+            for (auto g : levels)
+                for (auto b : levels) {
+                    const auto light = 0xFF000000u | (r << 16) | (g << 8) | b;
+                    context = std::string(dark ? "dark " : "light ") + "RGB " + std::to_string(light & 0xFFFFFF);
+                    const auto p = theme::MakePalette({light, light}, dark);
+                    REQUIRE(p.lights.board == light && p.lights.ram == light);
+                    REQUIRE(p.main.fill == p.memory.fill);
+                    REQUIRE(p.amber == reference.amber && p.error == reference.error);
+                    REQUIRE(contrast(p.accent, p.chassis) >= 4.5);
+                    REQUIRE(contrast(p.accent, p.tint) >= 4.5);
+                    REQUIRE(contrast(p.accent, p.heroStart) >= 4.5);
+                    REQUIRE(contrast(p.accent, p.onAccent) >= 4.5);
+                    REQUIRE(contrast(p.main.fill, p.chassis) >= 3.0);
+                    REQUIRE(contrast(p.main.fill, p.onAccent) >= 3.0);
+                    REQUIRE(contrast(p.main.fill, p.main.onFill) >= 4.5);
+                }
+    }
+
+    context = "whole panel recolor after partial damage and sleep";
+    {
+        D2dPanelApp view(0, 0, true);
+        view._useDwmAcrylic = true;
+        view.PopulateSample();
+        view._workAreaPx = {0, 0, 1920, 730};
+        view.SyncLiveSlidersFromState();
+        REQUIRE(view.LayoutAndPaint(false));
+        const auto first = view.GetPalette();
+        const auto redShell = view._snap.mouse.identity.Finish();
+        REQUIRE(redShell == ShellFinish::Red);
+        const auto artPixel = [&] {
+            const float top = view._layout.ViewTop() + kHeroTop;
+            const int y = int((top + 11) * view._dpi / 96);
+            const int x = int((kPadX + 100) * view._dpi / 96);
+            return static_cast<uint32_t*>(view._dibBits)[y * view._surfPxW + x];
+        };
+        const auto original = artPixel();
+        REQUIRE(view.TryFastScroll(0, 34, false));
+        REQUIRE(view.TryFastScroll(view._scrollOffset, 0, false));
+        REQUIRE(!view._heroPixels.empty());
+        const RECT tiny{0, 0, 2, 2};
+        const auto shell = view._brushes.mouseBody;
+        view._config.mbColorHex = "#22C55E";
+        REQUIRE(!view.TryFastScroll(0, 34, false));
+        REQUIRE(view.LayoutAndPaint(false, &tiny));
+        REQUIRE(view._heroPixels.empty() && view._brushes.mouseBody == shell);
+        REQUIRE(view._brushes.finish == redShell && view._brushes.hero && view._brushes.glow);
+        REQUIRE(view.GetPalette().main.fill != first.main.fill && artPixel() != original);
+        REQUIRE(view.GetPalette().lights.Primary() == 0xFF22C55E);
+        const auto* frame = static_cast<const uint32_t*>(view._dibBits);
+        std::vector<uint32_t> recolored(frame, frame + view._surfPxW * view._surfPxH);
+        REQUIRE(view.LayoutAndPaint(false));
+        REQUIRE(Difference(recolored.data(), frame, view._surfPxW, RECT{0, 0, view._surfPxW, view._surfPxH}) < 64);
+        view.HibernateGraphics();
+        view._isDark = !view._isDark;
+        view._config.mbColorHex = "#A855F7";
+        REQUIRE(view.LayoutAndPaint(false, &tiny));
+        REQUIRE(view.GetPalette().dark == view._isDark && view.GetPalette().accent != first.accent);
+        view._isDark = first.dark;
+        REQUIRE(view.LayoutAndPaint(false, &tiny) && artPixel() == original);
+        REQUIRE(view._brushes.finish == redShell);
+        view._workAreaPx = {};
+        view.SelectPage(Page::Lighting);
+        REQUIRE(view.LayoutAndPaint(false));
+        for (int i = 0; i < 8; ++i) {
+            view.HandleClick(ControlId(CID_LIGHT_SWATCH_0 + i));
+            REQUIRE(view.LayoutAndPaint(false));
+            REQUIRE(view.GetPalette().lights.board == theme::FromHex(kSwatchHexes[i]));
+        }
+        view.HandleClick(CID_LIGHT_MASTER_TOGGLE);
+        REQUIRE(view.LayoutAndPaint(false) && !view.GetPalette().lights.Primary());
+        view.HandleClick(CID_LIGHT_MASTER_TOGGLE);
+        REQUIRE(view.LayoutAndPaint(false) && view.GetPalette().lights.board == first.lights.board);
+        view.HandleClick(CID_LIGHT_HEX_INPUT);
+        view.HandleChar('a');
+        view.ApplyTypedHex();
+        REQUIRE(view.LayoutAndPaint(false) && view.GetPalette().lights.board == first.lights.board);
+        REQUIRE(view._focusedInput == CID_LIGHT_HEX_INPUT && view._hexEditText == "A");
+        auto saved = view._config;
+        saved.mbColorHex = "#F59E0B";
+        saved.theme = "auto";
+        saved.fanProfile = "Silent";
+        const auto generation = view._lightWriteGen.load();
+        view.AcceptSavedLighting(saved, generation + 1);
+        REQUIRE(view._config.mbColorHex == "#A855F7");
+        view.AcceptSavedLighting(saved, generation);
+        REQUIRE(view.LayoutAndPaint(false) && view.GetPalette().lights.board == 0xFFF59E0B);
+        REQUIRE(view._config.fanProfile == "Standard" && view._hexEditText == "A");
+        view.HandleKeyDown(VK_ESCAPE);
+        view.HandleClick(CID_RAM_SYNC_BTN);
+        REQUIRE(view.LayoutAndPaint(false) && view.Hit(CID_RAM_SWATCH_3));
+        view.HandleClick(CID_RAM_SWATCH_3);
+        REQUIRE(view.LayoutAndPaint(false) && view.GetPalette().lights.ram == 0xFF2563EB);
+        REQUIRE(view.GetPalette().main.fill != view.GetPalette().memory.fill);
+        REQUIRE(view.GetPalette().lights.Primary() == 0xFFF59E0B);
+        view.SelectPage(Page::Cooling);
+        REQUIRE(view.LayoutAndPaint(false) && view.GetPalette().lights.Primary() == 0xFFF59E0B);
+        view.SelectPage(Page::Mouse);
+        REQUIRE(view.LayoutAndPaint(false) && view.GetPalette().lights.Primary() == 0xFFF59E0B);
+        REQUIRE(view._brushes.finish == redShell);
+    }
+
     context = "device-dependent artwork and reconnect";
     {
         D2dPanelApp panel(0, 0, true);
@@ -477,7 +636,7 @@ bool D2dPanelApp::SelfTest(std::string& report) {
                 mouse.hasBattery = mode > 1;
                 mouse.batteryPercent = mode == 2 ? 8 : 88;
                 mouse.chargingState = mode == 4 ? ChargingState::Recharging : ChargingState::Discharging;
-                RasterizeBattery(pixels.data(), size, mouse, 20, light);
+                RasterizeBattery(pixels.data(), size, mouse, 20, light, {0xFFA855F7});
                 int opaque = 0;
                 for (auto pixel : pixels) {
                     unsigned alpha = pixel >> 24;
@@ -490,6 +649,38 @@ bool D2dPanelApp::SelfTest(std::string& report) {
                 REQUIRE(opaque >= size && !pixels.front() && !pixels.back());
             }
         }
+    context = "unchanged battery, recolored tray, low and charging indicators";
+    for (bool light : {true, false}) {
+        constexpr int size = 24;
+        std::array<uint32_t, size * size> green{}, red{}, other{};
+        mouse.connected = mouse.hasBattery = true;
+        mouse.chargingState = ChargingState::Discharging;
+        mouse.batteryPercent = 88;
+        constexpr uint32_t greenLight = 0xFF22C55E, redLight = 0xFFEF4444;
+        REQUIRE(BatteryIconKey(mouse, 20, light, {redLight}) != BatteryIconKey(mouse, 20, light, {greenLight}));
+        RasterizeBattery(green.data(), size, mouse, 20, light, {greenLight});
+        RasterizeBattery(red.data(), size, mouse, 20, light, {redLight});
+        REQUIRE(green != red);
+        REQUIRE(green[10 * size + 6] == theme::MakeSignal(greenLight, !light).fill);
+        REQUIRE(red[10 * size + 6] == theme::MakeSignal(redLight, !light).fill);
+        REQUIRE(red[4 * size + 10] == green[4 * size + 10]);
+        theme::Lights wave{redLight, redLight, true, true};
+        REQUIRE(BatteryIconKey(mouse, 20, light, {redLight}) != BatteryIconKey(mouse, 20, light, wave));
+        RasterizeBattery(other.data(), size, mouse, 20, light, wave);
+        REQUIRE(other != red && other[10 * size + 6] != other[10 * size + 14]);
+        for (auto lamp : {0xFFFFFFFFu, 0xFF000000u, redLight, greenLight}) {
+            mouse.chargingState = ChargingState::Recharging;
+            RasterizeBattery(other.data(), size, mouse, 20, light, {lamp});
+            REQUIRE(contrast(other[10 * size + 6], other[11 * size + 11]) >= 4.5);
+        }
+        mouse.chargingState = ChargingState::Discharging;
+        for (int percent : {0, 8, 20}) {
+            mouse.batteryPercent = percent;
+            RasterizeBattery(other.data(), size, mouse, 20, light, {redLight});
+            RasterizeBattery(green.data(), size, mouse, 20, light, {greenLight});
+            REQUIRE(other == green && other[4 * size + 10] != red[4 * size + 10]);
+        }
+    }
     context = "hidden Win32 window";
     WNDCLASSW cls{};
     cls.lpfnWndProc = WndProcThunk;

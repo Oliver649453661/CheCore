@@ -24,7 +24,7 @@ struct D2dPanelApp::Painter {
     };
 
     D2dPanelApp& app;
-    const panel::Palette& p;
+    const theme::Palette& p;
     const panel::Layout& bounds;
     ID2D1RenderTarget* rt;
     ID2D1SolidColorBrush* brush;

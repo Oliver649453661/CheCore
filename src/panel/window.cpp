@@ -69,6 +69,10 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         if (_paintQueued) LayoutAndPaint(true);
         return 0;
 
+    case WM_APP_RELOAD_LIGHTING:
+        ReloadLighting();
+        return 0;
+
     case WM_APP_CLOSE_PANEL:
         ClosePanel();
         return 0;

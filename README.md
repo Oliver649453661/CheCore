@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/CheCore.png" width="88" height="88" alt="CheCore"></p>
 
-<h1 align="center">CheCore 3.1</h1>
+<h1 align="center">CheCore 3.2</h1>
 
 <p align="center">一个 Windows 托盘程序，管理鼠标、散热和灯光。<br>
 C++20 · Win32 · Direct2D · 单个 EXE · 无需安装第三方内核驱动</p>
@@ -11,11 +11,17 @@ C++20 · Win32 · Direct2D · 单个 EXE · 无需安装第三方内核驱动</p
 
 [深色鼠标页](assets/preview-dark.png) · [深色散热页](assets/preview-cooling.png) · [深色灯光页](assets/preview-lighting.png) · [DPI 精调](assets/preview-dark-expanded.png) · [曲线预览](assets/preview-curve.png) · [独立内存灯](assets/preview-memory.png)
 
-预览由原生面板渲染器生成，使用固定示例数据。实际设备的名称、电量、温度和可用控制项取决于硬件与权限。
+三张图分别演示紫色、冰蓝和绿色灯光。实际使用时，三个页面会同步换色。截图由原生面板用示例数据绘制，实时读数取决于设备和权限。
+
+## 让界面跟随灯色
+
+打开「灯光」页，点击色块，或输入 `#RRGGBB` 后按回车或点勾。色号框内的小圆点预览原色。确认后，面板标志、导航、设备卡片、开关、滑块、风扇曲线和托盘电量图标一起换色。浅色和深色模式会分别调整对比度。灯光亮度不会调暗界面。
+
+- **同步与独立内存**　默认跟随主板。独立调色时，内存灯条、开关和亮度滑块使用内存灯色。若主板亮度为零且只有独立内存灯开启，主色取自内存。
+- **关灯与动态效果**　总开关关闭后使用中性色，重新打开时恢复选色。循环和波浪用静态彩色渐变标记，文字沿用所选基色。CheCore 不追踪灯带每一刻的颜色。
+- **状态提示**　低电量会将托盘电池外框一并标红。高温、错误和设备外壳保留独立颜色。资源管理器中的 EXE 文件图标使用固定图案。
 
 ## 设备外观
-
-白色与银灰色构成浅色面板的底色，紫色标记当前选择。深色模式保留同一套设备插图。
 
 - **PRO X SUPERLIGHT**　读取鼠标本体的型号和扩展编号，识别已知配色。离线、型号未知或无法确认颜色时显示轮廓。更换过外壳的鼠标仍会报告出厂型号。
 - **B650M AORUS ELITE AX ICE**　识别到对应主板时显示白色主板图。内存条数取自系统固件，灯带颜色取自当前设置。其他主板使用通用图标。
@@ -39,7 +45,7 @@ C++20 · Win32 · Direct2D · 单个 EXE · 无需安装第三方内核驱动</p
 | 方向键、`Enter`、空格 | 调整滑块、选择或激活控件 |
 | `Ctrl+A` / `Ctrl+V` | 选中或粘贴 DPI、色值 |
 | `PageUp` / `PageDown`、`Home` / `End` | 在较小屏幕上滚动 |
-| `F5` | 重新检测全部设备 |
+| `F5` | 重新检测设备并读取已保存的灯光设置 |
 | `Esc` | 依次取消拖动、编辑、确认或精调，最后关闭面板 |
 
 ## 设备与权限
@@ -79,50 +85,51 @@ C++20 · Win32 · Direct2D · 单个 EXE · 无需安装第三方内核驱动</p
 
 ## 性能
 
-Windows 11 x64，144 DPI，同一台电脑、同一编译链。3.0（`6688f48`）与 3.1 交替执行 `--bench-ui`，两批共 31 轮。下表列出中位数。首帧从初始化图形开始计时，DWM 布局在内存中绘制。计时不含进程启动、窗口呈现和硬件通信。
+在同一台 Windows 11 x64 电脑上，使用相同编译链和 144 DPI，交替运行 3.1（`9cdaed9`）和 3.2 的 `--bench-ui` 各 21 轮。下表列出中位数。首帧从图形初始化开始计时，DWM 布局在内存中绘制。计时不含进程启动、窗口呈现和硬件通信。
 
-| 项目 | 3.0 | 3.1 |
+| 项目 | 3.1 | 3.2 |
 | --- | ---: | ---: |
-| EXE 大小 | 839.0 KiB | 811.0 KiB |
-| 图形初始化及离屏首帧 | 43.80 ms | 45.48 ms |
-| DWM 布局整页重绘 | 3.9555 ms | 3.7691 ms |
-| 离屏整页重绘 | 5.3721 ms | 5.5441 ms |
-| DPI 拖动 | 351.9 µs | 347.0 µs |
-| 亮度拖动 | 212.8 µs | 209.8 µs |
-| 回报率分段选择 | 308.4 µs | 319.9 µs |
-| 色值输入 | 211.2 µs | 206.3 µs |
-| 受限视口往返滚动 | 165.1 µs | 159.0 µs |
-| 活跃面板私有内存 | 17.38 MiB | 16.82 MiB |
-| 活跃面板工作集 | 28.48 MiB | 27.87 MiB |
-| 深度休眠面板私有内存 | 9.77 MiB | 9.87 MiB |
+| EXE 大小 | 811.0 KiB | 825.0 KiB |
+| 图形初始化及离屏首帧 | 36.60 ms | 36.15 ms |
+| DWM 布局整页重绘 | 2.9528 ms | 2.9418 ms |
+| 离屏整页重绘 | 4.2307 ms | 4.2075 ms |
+| DPI 拖动 | 284.2 µs | 282.8 µs |
+| 亮度拖动 | 170.4 µs | 169.7 µs |
+| 回报率分段选择 | 249.4 µs | 250.0 µs |
+| 色值输入 | 167.6 µs | 171.3 µs |
+| 受限视口往返滚动 | 141.9 µs | 142.8 µs |
+| 活跃面板私有内存 | 16.82 MiB | 16.79 MiB |
+| 活跃面板工作集 | 27.96 MiB | 27.90 MiB |
+| 深度休眠面板私有内存 | 9.88 MiB | 9.71 MiB |
 | 深度休眠面板工作集 | 128 KiB | 128 KiB |
 
-3.1 的 DWM 布局重绘和活跃内存占用降低。离屏首帧增加 1.68 ms，离屏重绘增加 0.172 ms，回报率选择增加 11.5 µs。结果受系统负载影响。
-
-另用 2.0（`cd864b8`）和 3.1 交替测量 11 轮。整页重绘中位数从 6.711 ms 降至 3.831 ms，DPI 拖动从 517.4 µs 降至 371.6 µs，活跃面板私有内存从 28.28 MiB 降至 16.70 MiB。2.0 同时绘制所有分区，3.1 仅绘制当前页。
-
-无线 PRO X SUPERLIGHT 的只读实机对照另测 11 轮。3.0 和 3.1 各成功连接 11 次，冷探测中位数分别为 136.56 ms 和 127.52 ms，连接后的轮询均为 28.00 ms。鼠标休眠时延迟会变化。
+切换灯色或深浅模式时会重绘整帧，普通拖动、输入和光标闪烁仍局部更新。色号框新增了原色预览点，输入重绘中位数增加 3.7 µs。系统负载会影响耗时和内存读数。
 
 工作集与私有内存是两项不同的指标。后台托盘与面板也属于不同进程。面板关闭后退出，托盘继续工作。复测脚本会将原始输出、样本和中位数写到 `dist\bench`。
 
 ```powershell
-.\scripts\benchmark.ps1 -Baseline 'D:\path\to\previous\CheCore.exe' -Rounds 31
+.\scripts\benchmark.ps1 -Baseline 'D:\path\to\previous\CheCore.exe' -Rounds 21
 .\dist\CheCore.exe --bench-backend | Out-String    # 实机探测，结果受权限和无线休眠影响
 .\dist\CheCore.exe --probe --out probe_result.json
-.\dist\CheCore.exe --render-preview example.png dark --page cooling --expanded --dpi 144
+.\dist\CheCore.exe --render-preview example.png dark --page cooling --expanded --dpi 144 --color "#38BDF8"
 ```
 
+离屏预览可用 `--color off` 检查关灯状态。预览不访问硬件、不改配置。
+
 ## 命令行控制
+
+要让常驻托盘同步收到改色通知，请使用同一安装目录的程序。已启用开机自启时，使用 `runtime` 下的程序，并在具备该目录写入权限的终端中运行。色号无效会在保存和写入前退出。
 
 以下命令会改变硬件状态。`--rgb` 的亮度范围为 0–100，速度为 1–6，追加 `--save` 才写主板闪存。诊断选项 `--diag-ram` 包含实际写入和回读。
 
 ```powershell
-.\dist\CheCore.exe --set-dpi 4800
-.\dist\CheCore.exe --set-rate 1000
-.\dist\CheCore.exe --lights-off
-.\dist\CheCore.exe --lights-on
-.\dist\CheCore.exe --rgb Static "#DCEEFF" 85
-.\dist\CheCore.exe --fan-profile Standard
+$checore = if (Test-Path -LiteralPath .\runtime\CheCore.exe) { '.\runtime\CheCore.exe' } else { '.\dist\CheCore.exe' }
+& $checore --set-dpi 4800
+& $checore --set-rate 1000
+& $checore --lights-off
+& $checore --lights-on
+& $checore --rgb Static "#DCEEFF" 85
+& $checore --fan-profile Standard
 ```
 
 更多实现细节见 [架构、测试与硬件保护](CheCore_Architecture_Guide.md)。项目采用 [MIT License](LICENSE)。

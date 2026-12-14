@@ -353,5 +353,6 @@ constexpr UINT WM_APP_CLOSE_PANEL = WM_APP + 12;
 constexpr UINT WM_APP_EXIT_DAEMON = WM_APP + 13;
 constexpr UINT WM_APP_RESTART_ELEVATED = WM_APP + 14;
 constexpr UINT WM_APP_MOUSE_POLL_DONE = WM_APP + 15;
+constexpr UINT WM_APP_RELOAD_LIGHTING = WM_APP + 16;
 
 } // namespace checore

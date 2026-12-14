@@ -4,8 +4,8 @@
 1 RT_MANIFEST "CheCore.manifest"
 
 1 VERSIONINFO
-FILEVERSION 3,1,0,0
-PRODUCTVERSION 3,1,0,0
+FILEVERSION 3,2,0,0
+PRODUCTVERSION 3,2,0,0
 FILEOS 0x40004L
 FILETYPE 0x1L
 BEGIN
@@ -15,9 +15,9 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "CheCore"
       VALUE "FileDescription", "Lightweight native C++20 zero-driver control center for Logitech HID++ 2.0 mice, Gigabyte AORUS fans/RGB, and DDR5 RGB memory."
-      VALUE "FileVersion", "3.1.0.0"
+      VALUE "FileVersion", "3.2.0.0"
       VALUE "ProductName", "CheCore"
-      VALUE "ProductVersion", "3.1.0.0"
+      VALUE "ProductVersion", "3.2.0.0"
       VALUE "LegalCopyright", "MIT License"
     END
   END

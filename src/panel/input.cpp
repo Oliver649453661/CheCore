@@ -326,6 +326,8 @@ void D2dPanelApp::HandleClick(ControlId id) {
         }
     } else if (id == CID_REFRESH_BTN) {
         if (_demo) return;
+        ReloadLighting();
+        NotifyDaemonSync(true);
         _footerStatus = L"正在重探硬件…";
         _footerTone = 0;
         _refreshBoard = _refreshMouse = true;

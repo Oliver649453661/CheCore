@@ -49,7 +49,7 @@ void D2dPanelApp::Painter::MouseArt(float cx, float cy) {
     for (int i = 6; i >= 1; --i) {
         Transform shade(rt, Matrix3x2F::Scale(1 + i * .03f, 1 + i * .015f, {50, 50}) *
                                 Matrix3x2F::Translation(1.2f + i * .55f, 1.6f + i * .52f));
-        rt->FillGeometry(g[Shell], Ink(app._isDark ? 0x180D0B21 : 0x0E1B0B21));
+        rt->FillGeometry(g[Shell], Ink(app._isDark ? 0x180A0C10 : 0x0E141720));
     }
     {
         Transform base(rt, Matrix3x2F::Translation(.3f, 1.15f));
@@ -100,7 +100,7 @@ void D2dPanelApp::Painter::FanArt(float cx, float cy, Color color) {
     // A technical diagram only. RPM and duty carry the measured information.
     auto& g = *app._iconCache;
     auto* blade = g[Glyph::Blade];
-    const Color ink = app._isDark ? 0xFFDAD6F7 : 0xFF5D6082;
+    const Color ink = p.fanLine;
     const Color muted = Alpha(ink, 112);
     const float l = cx - 44, t = cy - 44;
     Box(l, t, 88, 88, 13, Alpha(p.chassis, 135), muted, 1.3f);
@@ -133,26 +133,14 @@ void D2dPanelApp::Painter::FanArt(float cx, float cy, Color color) {
 void D2dPanelApp::Painter::LightArt(float cx, float cy) {
     const auto& c = app._config;
     const auto& s = app._snap;
-    const bool boardOn = s.motherboardRgb.connected && c.lightsEnabled && c.mbBrightness > 0 &&
-                         _stricmp(c.mbMode.c_str(), "Off") != 0;
+    const bool boardOn = s.motherboardRgb.connected && p.lights.board;
     const bool sync = c.syncRamWithMotherboard;
-    const bool ramOn = s.ramRgb.available && s.isAdmin && c.lightsEnabled && c.ramEnabled &&
-                       (sync ? boardOn : c.ramBrightness > 0 && _stricmp(c.ramMode.c_str(), "Off") != 0);
-    auto led = [](const std::string& hex, bool enabled) -> Color {
-        if (!enabled) return 0xFF979FB1;
-        uint8_t r, g, b;
-        AppConfig::ParseHexRgb(hex, r, g, b);
-        return 0xFF000000u | (unsigned(r) << 16) | (unsigned(g) << 8) | b;
-    };
-    const Color boardColor = led(c.mbColorHex, boardOn);
-    const Color dimmColor = led(sync ? c.mbColorHex : c.ramColorHex, ramOn);
-    const auto isSpectrum = [](const std::string& mode) {
-        return _stricmp(mode.c_str(), "ColorCycle") == 0 || _stricmp(mode.c_str(), "Wave") == 0 ||
-               _stricmp(mode.c_str(), "Rainbow") == 0;
-    };
+    const bool ramOn = s.ramRgb.available && s.isAdmin && p.lights.ram && (!sync || boardOn);
+    const Color boardColor = boardOn ? p.lights.board : 0xFF979FB1;
+    const Color dimmColor = ramOn ? p.lights.ram : 0xFF979FB1;
     auto strip = [&](float x1, float y1, float x2, float y2, float stroke, bool ram) {
         auto* spectrum = app._brushes.spectrum;
-        if (spectrum && (ram ? ramOn : boardOn) && isSpectrum(ram && !sync ? c.ramMode : c.mbMode)) {
+        if (spectrum && (ram ? ramOn : boardOn) && (ram ? p.lights.ramSpectrum : p.lights.boardSpectrum)) {
             spectrum->SetStartPoint({x1, y1});
             spectrum->SetEndPoint({x2, y2});
             rt->DrawLine({x1, y1}, {x2, y2}, spectrum, stroke, app._roundStroke);
@@ -246,11 +234,18 @@ void D2dPanelApp::Painter::Hero() {
         b->SetOpacity(app._isDark ? 0.31f : 0.21f);
         rt->FillRoundedRectangle(panel, b);
     }
+    if (auto* band = app._brushes.spectrum; p.lights.Spectrum() && band) {
+        band->SetStartPoint({x, cy});
+        band->SetEndPoint({x + kContentW, cy});
+        band->SetOpacity(.10f);
+        rt->FillRoundedRectangle(panel, band);
+        band->SetOpacity(1);
+    }
     rt->DrawRoundedRectangle(panel, Ink(p.heroLine), 0.85f);
     if (Visible(cx - 106, t, 178, kHeroH)) {
         // Fiducials and fine concentric guides, clipped to the inset artwork.
         rt->PushAxisAlignedClip({cx - 106, t + 1, x + kContentW - 2, t + kHeroH - 1}, D2D1_ANTIALIAS_MODE_ALIASED);
-        Color guide = Alpha(p.accent, app._isDark ? 53 : 46);
+        Color guide = Alpha(p.main.fill, app._isDark ? 53 : 46);
         if (auto* dots = (*app._iconCache)[Glyph::Guides]) {
             Transform local(rt, Matrix3x2F::Translation(cx, cy));
             rt->FillGeometry(dots, Ink(guide));
@@ -270,7 +265,7 @@ void D2dPanelApp::Painter::Hero() {
             Line(a, cy - 3, a, cy + 3, guide);
         }
         if (cooling)
-            FanArt(cx, cy, thermal ? p.accent : 0xFF9BAEB4);
+            FanArt(cx, cy, thermal ? p.main.fill : p.muted);
         else if (lighting)
             LightArt(cx, cy);
         else
@@ -282,7 +277,7 @@ void D2dPanelApp::Painter::Hero() {
         const bool ice = app._platform.aorusIce;
         Text(ice ? L"B650M AORUS" : L"灯光总控", app._tfHeading, l, t + 11, 202, 30, p.ink);
         bool online = app._snap.motherboardRgb.connected;
-        Dot(l + 3, t + 56, 3, online ? p.accent : p.muted);
+        Dot(l + 3, t + 56, 3, online ? p.main.fill : p.muted);
         Text(online ? (ice ? L"ELITE AX ICE   ·   IT5701" : L"主板灯控   ·   USB HID") : L"未检测到主板灯控",
              app._tfSmall, l + 13, t + 44, 198, 23, p.secondary);
         const bool wasRecording = record;

@@ -65,6 +65,18 @@ void PrintStderrUtf8(const std::string& text) {
     WriteFile(hErr, text.data(), (DWORD)text.size(), &written, nullptr);
 }
 
+// Only notify after the atomic save. No pointers or untrusted setting values
+// travel in the message, and a panel need not keep watching the config file.
+void NotifyLightingChanged() {
+    SnapshotShmClient shm;
+    SharedSnapshotShm cur{};
+    if (!shm.OpenOrCreate(false) || !shm.ReadCopy(cur)) return;
+    HWND daemon = reinterpret_cast<HWND>(uintptr_t(cur.daemonHwnd));
+    HWND panel = reinterpret_cast<HWND>(uintptr_t(cur.panelHwnd));
+    if (daemon && IsWindow(daemon)) PostMessageW(daemon, WM_APP_SYNC_FROM_PANEL, 0, 0);
+    if (panel && IsWindow(panel)) PostMessageW(panel, WM_APP_RELOAD_LIGHTING, 0, 0);
+}
+
 int RunCli(const std::vector<std::wstring>& args) {
     std::string cmd = ToLowerAscii(WideToUtf8(args[0]));
 
@@ -94,7 +106,14 @@ int RunCli(const std::vector<std::wstring>& args) {
             return 2;
         int dpi = dpiArg.empty() ? 144 : _wtoi(dpiArg.c_str());
         if (dpi < 96 || dpi > 384) return 2;
-        bool ok = D2dPanelApp::RenderPreviewToPng(pngPath, theme, expanded, dpi, page, HasFlag(args, L"--offline"));
+        std::string color;
+        if (HasFlag(args, L"--color")) {
+            color = ToLowerAscii(WideToUtf8(FindFlagValue(args, L"--color")));
+            if (color != "off") color = AppConfig::NormalizeHex(color, "");
+            if (color.empty()) return 2;
+        }
+        bool ok = D2dPanelApp::RenderPreviewToPng(pngPath, theme, expanded, dpi, page, HasFlag(args, L"--offline"),
+                                                  color);
         PrintStdoutUtf8(ok ? ("RENDERED_OK: " + WideToUtf8(pngPath) + "\r\n") : "RENDER_FAILED\r\n");
         return ok ? 0 : 1;
     }
@@ -303,32 +322,29 @@ int RunCli(const std::vector<std::wstring>& args) {
         AppConfig cfg = AppConfig::Load();
         cfg.SetLightsEnabled(cmd == "--lights-on");
         std::string ignored;
-        cfg.Save(ignored);
+        if (cfg.Save(ignored)) NotifyLightingChanged();
         LightingApplyResult res = hub.ApplyLighting(LightingRequest::FromConfig(cfg, false));
-        SnapshotShmClient shm;
-        if (shm.OpenOrCreate(false)) {
-            SharedSnapshotShm cur = {};
-            if (shm.ReadCopy(cur)) {
-                HWND dh = reinterpret_cast<HWND>((uintptr_t)cur.daemonHwnd);
-                if (dh && IsWindow(dh)) PostMessageW(dh, WM_APP_SYNC_FROM_PANEL, 0, 0);
-            }
-        }
         std::string lbl = cfg.lightsEnabled ? "Lights on" : "Lights off";
         PrintStdoutUtf8((res.AllSucceeded() ? "OK: " : "ERR: ") + res.BuildStatusSummary(lbl) + "\r\n");
         return res.AllSucceeded() ? 0 : 1;
     }
 
     if (cmd == "--rgb" && args.size() >= 3) {
+        const auto color = AppConfig::NormalizeHex(WideToUtf8(args[2]), "");
+        if (color.empty()) {
+            PrintStderrUtf8("ERR: expected #RRGGBB\r\n");
+            return 2;
+        }
         AppConfig cfg = AppConfig::Load();
         std::string mode = WideToUtf8(args[1]);
         cfg.lightsEnabled = (ToLowerAscii(mode) != "off");
         cfg.mbMode = mode;
-        cfg.mbColorHex = AppConfig::NormalizeHex(WideToUtf8(args[2]), cfg.mbColorHex);
+        cfg.mbColorHex = color;
         if (args.size() >= 4 && args[3][0] != L'-') cfg.mbBrightness = _wtoi(args[3].c_str());
         if (args.size() >= 5 && args[4][0] != L'-') cfg.mbSpeed = _wtoi(args[4].c_str());
         bool saveFlash = HasFlag(args, L"--save");
         std::string ignored;
-        cfg.Save(ignored);
+        if (cfg.Save(ignored)) NotifyLightingChanged();
         LightingApplyResult res = hub.ApplyLighting(LightingRequest::FromConfig(cfg, saveFlash));
         PrintStdoutUtf8((res.AllSucceeded() ? "OK: " : "ERR: ") + res.BuildStatusSummary("RGB applied") + "\r\n");
         return res.AllSucceeded() ? 0 : 1;
@@ -374,7 +390,7 @@ int RunCli(const std::vector<std::wstring>& args) {
         "  --rgb <mode> <#RRGGBB> [bri] [spd] [--save] Set RGB effect\r\n"
         "  --fan-profile <Bios|Silent|Standard|Turbo|Full>\r\n"
         "  --diag-ram [#RRGGBB] [--out file.json]      Diagnose ENE 6K5830 DDR5 RAM RGB\r\n"
-        "  --render-preview <png> <light|dark> [--page mouse|cooling|lighting] [--expanded] [--offline] [--dpi "
+        "  --render-preview <png> <light|dark> [--page mouse|cooling|lighting] [--color #RRGGBB|off] [--expanded] [--offline] [--dpi "
         "N]\r\n"
         "  --bench-ui | --bench-backend                Run UI / hardware latency & memory benchmarks\r\n");
     return 0;

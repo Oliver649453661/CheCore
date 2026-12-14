@@ -4,6 +4,7 @@
 #include "hardware/platform_info.hpp"
 #include "panel/layout.hpp"
 #include "core/types.hpp"
+#include "core/theme.hpp"
 #include "core/util.hpp"
 #include <windows.h>
 #include <array>
@@ -44,7 +45,8 @@ public:
 
     // Renders offscreen HiDPI PNG preview (identical pipeline to live window!)
     static bool RenderPreviewToPng(const std::wstring& pngPath, const std::string& forceTheme, bool expandedDrawers,
-                                   double dpi = 144.0, panel::Page page = panel::Page::Mouse, bool offline = false);
+                                   double dpi = 144.0, panel::Page page = panel::Page::Mouse, bool offline = false,
+                                   const std::string& color = {});
     static bool SelfTest(std::string& report);
 
     // Prints microsecond-precision UI frame & memory benchmark to stdout
@@ -184,7 +186,7 @@ private:
         ID2D1LinearGradientBrush* mouseKeys = nullptr;
         ID2D1LinearGradientBrush* spectrum = nullptr;
         ID2D1RadialGradientBrush* glow = nullptr;
-        bool dark = true;
+        void ReleaseTheme();
         void Release();
     };
 
@@ -212,6 +214,7 @@ private:
     HardwareHub _hub;
 
     bool _isDark = true;
+    theme::Palette _palette{};
     bool _autoStartChecked = false;
     bool _autoStartBusy = false;
     bool _showAllFans = false;
@@ -415,9 +418,11 @@ private:
     void RefreshFinished(bool mouse);
     void SetStatus(const std::string& utf8Msg, int tone);
     void NotifyDaemonSync(bool configChanged = false);
+    void ReloadLighting();
+    void AcceptSavedLighting(const AppConfig& saved, uint64_t generation);
 
     // Layout & Rendering
-    const panel::Palette& GetPalette() const { return _isDark ? panel::kDark : panel::kLight; }
+    const theme::Palette& GetPalette() const { return _palette; }
     void EnsureBrushCache();
     bool ApplyDwmBackdrop();
     panel::Layout Measure() const;

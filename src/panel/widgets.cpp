@@ -87,8 +87,9 @@ void D2dPanelApp::Painter::Switch(ControlId id, ToggleAnim& anim, float l, float
     anim.Step(on, enabled && app._pressedId == id, dt, animate && enabled, moving, app._paintSeq);
     if (moving) InMotion(l - 2, t - 2, 40, 24);
     const float f = ClampF(anim.pos.x, 0, 1);
+    const auto& signal = id == CID_RAM_ENABLE_TOGGLE ? p.memory : p.main;
     Box(l, t, 36, 20, 10, p.rail);
-    if (f > 0) Box(l, t, 36, 20, 10, Alpha(p.accent, unsigned((enabled ? 255 : 90) * f)));
+    if (f > 0) Box(l, t, 36, 20, 10, Alpha(signal.fill, unsigned((enabled ? 255 : 90) * f)));
     if (enabled && app._hoverId == id) Box(l, t, 36, 20, 10, p.hover, p.outline);
     const float center = l + 10 + 16 * f, lens = ClampF(anim.lens.x, 0, 1);
     Box(center - 7 - lens, t + 3, 14 + 2 * lens, 14, 7, app._isDark && f > 0.5f ? p.onAccent : 0xFFFFFFFF);
@@ -141,12 +142,13 @@ void D2dPanelApp::Painter::Slider(ControlId id, float l, float t, float w, float
     const bool hot = enabled && (app._hoverId == id || app._draggingSlider == id);
     const float lens = app._sliderAnimId == id ? ClampF(app._sliderLensSpring.x, 0, 1) : 0;
     const float radius = 7.2f + (hot ? 0.7f : 0) + lens;
+    const auto& signal = id == CID_RAM_BRI_SLIDER ? p.memory : p.main;
     Box(left - 1, t + 10, right - left + 2, 4, 2, p.rail);
-    Box(left - 1, t + 10, thumb - left + 1, 4, 2, enabled ? p.accent : p.disabled);
-    if (hot || lens > 0.05f) Dot(thumb, t + 12, 11, Alpha(p.accent, 38));
+    Box(left - 1, t + 10, thumb - left + 1, 4, 2, enabled ? signal.fill : p.disabled);
+    if (hot || lens > 0.05f) Dot(thumb, t + 12, 11, Alpha(signal.fill, 38));
     Dot(thumb, t + 13.4f, radius + 0.6f, 0x26030A11);
-    Dot(thumb, t + 12, radius, enabled ? p.accent : p.disabled);
-    Dot(thumb, t + 12, radius - 2.6f, 0xFFFFFFFF);
+    Dot(thumb, t + 12, radius, enabled ? signal.fill : p.disabled);
+    Dot(thumb, t + 12, radius - 2.6f, enabled ? p.onAccent : 0xFFFFFFFF);
 }
 
 void D2dPanelApp::Painter::Input(ControlId id, float l, float t, float w) {
@@ -156,11 +158,27 @@ void D2dPanelApp::Painter::Input(ControlId id, float l, float t, float w) {
     bool focused = app._focusedInput == id;
     Box(l, t, w, 30, 8, p.field, focused ? p.accent : app._hoverId == id ? p.outline : p.border);
     if (focused && app._replaceInput) Box(l + 5, t + 5, w - 10, 20, 4, p.tint);
-    auto value = hex       ? Utf8ToWide(focused ? app._hexEditText : app._config.mbColorHex)
-                 : focused ? Utf8ToWide(app._dpiEditText)
-                           : std::to_wstring(app._pendingDpi);
-    Text(value, hex ? app._tfMonoSm : app._tfMonoMd, l + (hex ? 10 : 0), t, w - (hex ? 12 : 0), 30, p.ink,
-         hex ? Left : Center);
+    if (hex) {
+        // Preview only complete values. Editing never changes the panel theme
+        // until the user presses Enter or clicks the apply button.
+        const auto& color = focused ? app._hexEditText : app._config.mbColorHex;
+        wchar_t label[7];
+        const size_t count = std::min(color.size(), std::size(label));
+        std::copy_n(color.data(), count, label);
+        Text({label, count}, app._tfMonoSm, l + 10, t, w - 22, 30, p.ink);
+        const bool complete = color.size() == (color.starts_with('#') ? 7u : 6u);
+        const Color chip = complete ? theme::FromHex(color) : p.field;
+        if (complete) Dot(l + w - 10, t + 15, 4, chip);
+        // Only outline an empty chip or one close to the input background.
+        auto nearField = [&](int shift) {
+            return std::abs(int((chip >> shift) & 255) - int((p.field >> shift) & 255)) < 64;
+        };
+        if (nearField(0) && nearField(8) && nearField(16))
+            Dot(l + w - 10, t + 15, 4.35f, Alpha(p.secondary, 120), .75f);
+    } else {
+        const auto value = focused ? Utf8ToWide(app._dpiEditText) : std::to_wstring(app._pendingDpi);
+        Text(value, app._tfMonoMd, l, t, w, 30, p.ink, Center);
+    }
     // Caret is composited once on the final DIB, never baked into a tile.
 }
 
@@ -171,6 +189,7 @@ void D2dPanelApp::Painter::Caption(Glyph glyph, std::wstring_view text, float to
 
 void D2dPanelApp::Painter::Swatches(ControlId first, float l, float top, float w, const std::string& selected,
                                     bool enabled) {
+    if (!record && !Visible(l - 2, top - 1, w + 4, 32)) return;
     constexpr Color colors[] = {0xFFDCEEFF, 0xFFFFFFFF, 0xFF38BDF8, 0xFF2563EB,
                                 0xFF22C55E, 0xFFF59E0B, 0xFFEF4444, 0xFFA855F7};
     for (int i = 0; i < 8; ++i) {

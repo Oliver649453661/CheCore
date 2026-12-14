@@ -25,6 +25,15 @@ CheCore 是一个 C++20 单文件 Windows 程序。默认入口运行托盘，�
 - `config.json` 由 `AppConfig` 加载和归一化。保存使用配置锁、同目录临时文件、完整长度检查与原子替换。损坏内容会留副本。`bios_baseline.json` 是本次启动的寄存器基线，不能把另一台机器或另一次启动的文件作为当前基线。
 - 配置变化和单纯的遥测变化使用不同的托盘通知。只有配置变化需要重新读取 JSON。保留磁盘原子性并不能解决多个独立配置编辑器的逻辑冲突，避免同时从多个入口调整设置。
 
+## 灯色与界面
+
+`src/core/theme.cpp` 是面板和托盘共用的纯 C++ 配色逻辑。输入为本机设置中的灯色、总开关、模式、有效亮度和内存同步状态。主题不以瞬时的 USB 或 SMBus 连接状态为依据，因而打开面板、切页和设备短暂离线不会让界面变色。设备插图仍按实际连接情况显示灯带。
+
+- `Lights` 以零表示熄灭，以不透明的 ARGB 表示选色。纯黑与关灯是两个不同状态。主板优先，只有独立内存灯单独点亮时才使用其颜色作为全局主色。
+- `MakePalette` 按相对亮度为文字和图形选择不同的明暗范围，保留输入框预览点、色块及静态灯带的原色。循环与波浪用一组固定渐变标记。整套机制不增加硬件轮询或动画计时器。
+- `LayoutAndPaint` 在配色变化时将首次局部刷新扩展为整帧，清空滚动像素并按需重建与主题相关的画刷。色号输入草稿只影响编辑框。托盘 `BatteryIconKey` 包含主色和多色模式标记，电量未变也能立即更新图标。
+- 面板保存成功后复用原有配置通知。`--rgb` 和灯光总开关保存成功后通知托盘和已打开的面板。面板通过主板工作线程读取同目录配置，只接收灯光字段，丢弃晚于本地新编辑返回的旧结果。
+
 ## 设备识别与外观
 
 - `src/hardware/platform_info.cpp` 仅在面板初始化和显式探测时通过 [GetSystemFirmwareTable](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemfirmwaretable) 读取 SMBIOS。按 [DMTF SMBIOS 规范](https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.8.0.pdf) 解析类型 2、4、17。只保留用于显示的主板标识、CPU 简称、内存条数、容量和厂商信息。混插或容量未知时省略不确定的字段。
@@ -38,6 +47,7 @@ CheCore 是一个 C++20 单文件 Windows 程序。默认入口运行托盘，�
 | --- | --- |
 | `src/main.cpp` | 进程角色选择、命令行与诊断入口 |
 | `src/core/config.cpp`、`src/core/json.cpp`、`src/core/util.cpp` | 配置约束、JSON 解析与文件、系统工具 |
+| `src/core/theme.hpp`、`src/core/theme.cpp` | 灯色选择、对比度与灯效渐变 |
 | `src/core/autostart.cpp`、`src/core/snapshot.cpp` | 计划任务与 ACL、进程间状态同步 |
 | `src/hardware/`、`src/tray/` | 各硬件接口、托盘消息循环和图标绘制 |
 | `src/panel/app.hpp`、`src/panel/app.cpp` | 面板状态、几何测量、动画、分块绘制、局部更新、滚动和窗口呈现 |
@@ -81,7 +91,7 @@ CheCore 是一个 C++20 单文件 Windows 程序。默认入口运行托盘，�
 .\scripts\benchmark.ps1 -Baseline 'D:\path\to\previous\CheCore.exe' -Rounds 9
 ```
 
-构建脚本递归收集源文件。目标文件、测试程序、检查图和链接备份均位于 `.build_obj`，`dist` 只接收最终的 `CheCore.exe`。`check.ps1` 使用独立的测试入口，覆盖 96、120、144、168、192、240 DPI，深浅主题、三个页面和四组状态，共 144 组布局。对照整帧、移动分块边界和往返滚动，另检查输入、权限、关键通道、鼠标操作顺序、共享快照、托盘像素与真实隐藏窗口的动画和休眠。另用合成记录检查 SMBIOS 边界、HID++ 型号、配色回退和重连后的快照传递。不会执行实际刷写。
+构建脚本递归收集源文件。目标文件、测试程序、检查图和链接备份均位于 `.build_obj`，`dist` 只接收最终的 `CheCore.exe`。`check.ps1` 使用独立的测试入口，覆盖 96、120、144、168、192、240 DPI，深浅主题、三个页面和四组状态，共 144 组布局。对照整帧、移动分块边界和往返滚动，另检查输入、权限、关键通道、鼠标操作顺序、共享快照、托盘像素与真实隐藏窗口的动画和休眠。另用合成记录检查 SMBIOS 边界、HID++ 型号、配色回退和重连后的快照传递。灯色测试覆盖深浅模式的 2,662 组 RGB 取样、局部重绘与整帧一致性、低电量、独立内存和 CLI 刷新。不会执行实际刷写。
 
 基准脚本把两个 EXE 放入独立目录，每轮交换顺序。`-Backend` 另外访问实机。鼠标未连接时保留原始日志，不将读数缺失当作较低延迟。基准不比较旧版本被编译器消除的状态比较循环。不要将 `dist`、`runtime`、本地日志、探测记录、配置或基线提交到 Git。
 

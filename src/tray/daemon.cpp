@@ -1,5 +1,6 @@
 #include "tray/daemon.hpp"
 #include "tray/icon.hpp"
+#include "core/theme.hpp"
 #include <shellapi.h>
 #include <cstdio>
 #include <functional>
@@ -67,7 +68,8 @@ DWORD TrayDaemon::SpawnOneShotHelper(const std::wstring& args, bool waitForExit,
 void TrayDaemon::AddTrayIcon() {
     _lightTaskbar = IsWindowsLightTheme(L"SystemUsesLightTheme");
     if (_trayHicon) { DestroyIcon(_trayHicon); _trayHicon = nullptr; }
-    _trayHicon = CreateBatteryTrayIcon(_lastMouse, _config.lowBatteryThreshold, _lightTaskbar);
+    const auto lights = theme::Lights::FromConfig(_config);
+    _trayHicon = CreateBatteryTrayIcon(_lastMouse, _config.lowBatteryThreshold, _lightTaskbar, lights);
 
     NOTIFYICONDATAW nid = {};
     nid.cbSize = sizeof(nid);
@@ -110,11 +112,8 @@ void TrayDaemon::UpdateTrayIconAndTip(bool checkLowBattery) {
     std::wstring tip = line1 + L"\n" + line2;
 
     // Dirty-check icon signature to avoid redundant SDF rasterization, GDI icon allocs & Explorer RPCs
-    const uint64_t iconSig =
-        (uint64_t)(_lastMouse.connected ? 1 : 0) | ((uint64_t)(_lastMouse.hasBattery ? 1 : 0) << 1) |
-        ((uint64_t)(_lightTaskbar ? 1 : 0) << 2) | ((uint64_t)((uint32_t)_lastMouse.batteryPercent & 0xFFu) << 8) |
-        ((uint64_t)((uint32_t)_lastMouse.chargingState & 0xFFu) << 16) |
-        ((uint64_t)((uint32_t)_config.lowBatteryThreshold & 0xFFu) << 24);
+    const auto lights = theme::Lights::FromConfig(_config);
+    const uint64_t iconSig = BatteryIconKey(_lastMouse, _config.lowBatteryThreshold, _lightTaskbar, lights);
 
     bool triggerLowWarn = false;
     if (checkLowBattery && _lastMouse.connected && _lastMouse.hasBattery) {
@@ -136,7 +135,7 @@ void TrayDaemon::UpdateTrayIconAndTip(bool checkLowBattery) {
     HICON old = nullptr;
     if (iconChanged) {
         old = _trayHicon;
-        _trayHicon = CreateBatteryTrayIcon(_lastMouse, _config.lowBatteryThreshold, _lightTaskbar);
+        _trayHicon = CreateBatteryTrayIcon(_lastMouse, _config.lowBatteryThreshold, _lightTaskbar, lights);
         if (_trayHicon)
             _lastIconSig = iconSig;
         else {
@@ -207,6 +206,7 @@ void TrayDaemon::ToggleOrOpenPanel(bool forceOpen) {
 
 void TrayDaemon::ShowContextMenu() {
     _config = AppConfig::Load();
+    UpdateTrayIconAndTip(false);
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
 

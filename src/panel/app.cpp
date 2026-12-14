@@ -203,6 +203,14 @@ bool D2dPanelApp::GetControlPixelRect(ControlId id, float padDip, RECT& out) con
 bool D2dPanelApp::LayoutAndPaint(bool pushToWindow, const RECT* dirtyPixels, bool isAnimTick) {
     const bool live = _useDwmAcrylic && !_offscreenMode;
     const float sc = _dpi / 96;
+    // A color change invalidates the entire panel even if the first request
+    // after a save was only for the footer or a single animated control.
+    const auto lights = theme::Lights::FromConfig(_config);
+    if (!_palette.chassis || _palette.dark != _isDark || _palette.lights != lights) {
+        if (_palette.dark != _isDark || _palette.lights.Primary() != lights.Primary()) _brushes.ReleaseTheme();
+        _palette = theme::MakePalette(lights, _isDark);
+        dirtyPixels = nullptr;
+    }
     const Layout next = Measure();
     if (_layout.bodyHeight != next.bodyHeight || _layout.viewHeight != next.viewHeight) dirtyPixels = nullptr;
     _layout = next;
@@ -436,6 +444,7 @@ bool D2dPanelApp::TryFastScroll(float oldScroll, float newScroll, bool presentTo
         _paintQueued || _draggingSlider != CID_NONE)
         return false;
     const float sc = _dpi / 96;
+    if (_palette.dark != _isDark || _palette.lights != theme::Lights::FromConfig(_config)) return false;
     const int dy = int(std::lround((newScroll - oldScroll) * sc));
     if (!dy) return true;
     const float exact = oldScroll + dy / sc;
