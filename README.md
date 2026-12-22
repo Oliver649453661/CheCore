@@ -1,29 +1,30 @@
 <p align="center"><img src="assets/CheCore.png" width="88" height="88" alt="CheCore"></p>
 
-<h1 align="center">CheCore 3.2</h1>
+<h1 align="center">CheCore 3.3</h1>
 
-<p align="center">一个 Windows 托盘程序，管理鼠标、散热和灯光。<br>
+<p align="center">一个 Windows 托盘程序，管理鼠标、键盘、散热和灯光。<br>
 C++20 · Win32 · Direct2D · 单个 EXE · 无需安装第三方内核驱动</p>
 
-| 鼠标 | 散热 | 灯光 |
-| :--: | :--: | :--: |
-| [![红色 PRO X SUPERLIGHT 与板载配置](assets/preview-light.png)](assets/preview-light.png) | [![处理器温度与风扇通道](assets/preview-cooling-light.png)](assets/preview-cooling-light.png) | [![AORUS ICE 主板与内存灯效](assets/preview-lighting-light.png)](assets/preview-lighting-light.png) |
+| 鼠标 | 键盘 | 散热 | 灯光 |
+| :--: | :--: | :--: | :--: |
+| [![红色 PRO X SUPERLIGHT 与板载配置](assets/preview-light.png)](assets/preview-light.png) | [![ilovbee B87 蜂林侧刻与无线灯控](assets/preview-keyboard-light.png)](assets/preview-keyboard-light.png) | [![处理器温度与风扇通道](assets/preview-cooling-light.png)](assets/preview-cooling-light.png) | [![AORUS ICE 主板、内存与键盘灯效](assets/preview-lighting-light.png)](assets/preview-lighting-light.png) |
 
-[深色鼠标页](assets/preview-dark.png) · [深色散热页](assets/preview-cooling.png) · [深色灯光页](assets/preview-lighting.png) · [DPI 精调](assets/preview-dark-expanded.png) · [曲线预览](assets/preview-curve.png) · [独立内存灯](assets/preview-memory.png)
+[深色鼠标页](assets/preview-dark.png) · [深色键盘页](assets/preview-keyboard.png) · [深色散热页](assets/preview-cooling.png) · [深色灯光页](assets/preview-lighting.png) · [DPI 精调](assets/preview-dark-expanded.png) · [曲线预览](assets/preview-curve.png) · [独立内存灯](assets/preview-memory.png)
 
-三张图分别演示紫色、冰蓝和绿色灯光。实际使用时，三个页面会同步换色。截图由原生面板用示例数据绘制，实时读数取决于设备和权限。
+四张图分别演示紫色、翡翠绿和冰蓝灯光。实际使用时，四个页面会同步换色。截图由原生面板用示例数据绘制，实时读数取决于设备和权限。
 
 ## 让界面跟随灯色
 
 打开「灯光」页，点击色块，或输入 `#RRGGBB` 后按回车或点勾。色号框内的小圆点预览原色。确认后，面板标志、导航、设备卡片、开关、滑块、风扇曲线和托盘电量图标一起换色。浅色和深色模式会分别调整对比度。灯光亮度不会调暗界面。
 
-- **同步与独立内存**　默认跟随主板。独立调色时，内存灯条、开关和亮度滑块使用内存灯色。若主板亮度为零且只有独立内存灯开启，主色取自内存。
+- **同步与独立分区**　内存和键盘默认跟随主板。独立调色时，内存灯条和键盘控件各自使用所选灯色。若主板亮度为零，主色依次回退到开启中的独立内存或键盘灯色。
 - **关灯与动态效果**　总开关关闭后使用中性色，重新打开时恢复选色。循环和波浪用静态彩色渐变标记，文字沿用所选基色。CheCore 不追踪灯带每一刻的颜色。
 - **状态提示**　低电量会将托盘电池外框一并标红。高温、错误和设备外壳保留独立颜色。资源管理器中的 EXE 文件图标使用固定图案。
 
 ## 设备外观
 
 - **PRO X SUPERLIGHT**　读取鼠标本体的型号和扩展编号，识别已知配色。离线、型号未知或无法确认颜色时显示轮廓。更换过外壳的鼠标仍会报告出厂型号。
+- **ilovbee B87**　通过 2.4G 接收器 `3554:FA09` 读取设备身份码 `03-00-00-00-01-54` 后显示蜂林侧刻 87 键与金属旋钮示意，并叠加实时背光与左侧灯条。离线或未验证型号时显示轮廓。
 - **B650M AORUS ELITE AX ICE**　识别到对应主板时显示白色主板图。内存条数取自系统固件，灯带颜色取自当前设置。其他主板使用通用图标。
 - **散热**　显示可识别的处理器名称与有转速的风扇数量。扇叶用线稿示意，接口无法判定风扇外壳颜色。
 
@@ -34,12 +35,13 @@ C++20 · Win32 · Direct2D · 单个 EXE · 无需安装第三方内核驱动</p
 左键点击电量图标打开面板，右键打开快捷菜单。再次启动 CheCore 会唤起已有实例。切走焦点可关闭面板，托盘继续运行。右上角的电源按钮会退出整个程序。
 
 - **鼠标**　查看连接方式、电量与充电状态。拖动滑块调整 400–6400 DPI，精调支持 100–25600、步进 50。可更改五个预设、选择设备支持的回报率，并在主机与板载模式之间切换。写入 S1 前会列出默认档、五档数值和回报率。
+- **键盘**　查看 2.4G、有线或蓝牙连接状态与固件版本（2.4G 固件不上报电量时不显示虚假百分比，蓝牙模式自动读取系统 BLE 电量）。可切换同步主板或独立调色，控制背光开关、常亮/呼吸/循环/波浪/单点五种灯效、八色板、四档硬件亮度、速度、无线自动休眠时间、旋钮模式（音量/灯效）与 Win 键锁。
 - **散热**　查看 CPU、主板、VRM 和 PCH 温度。点击风扇通道调整曲线，拖动时预览温度与占空比的关系，松开后写入。自动模式下带 `~` 的百分比是估算占空比，RPM 为测速读数。CPU、CPU OPT 和水泵仅允许硬件温控。
-- **灯光**　主板和内存共用总开关。选择灯效、色块或输入 `#RRGGBB`，动态效果可调速度。取消同步后可单独设置 DDR5 内存灯的颜色与亮度。普通调节不写主板闪存，只有确认「写入闪存」才会持久化到硬件。
+- **灯光**　主板、内存和键盘共用总开关。选择灯效、色块或输入 `#RRGGBB`，动态效果可调速度。取消同步后可分别独立设置 DDR5 内存灯和键盘背光。普通调节不写主板闪存，只有确认「写入闪存」才会持久化到硬件。
 
 | 按键 | 操作 |
 | --- | --- |
-| `Ctrl+1 / 2 / 3` | 直达鼠标、散热、灯光 |
+| `Ctrl+1 / 2 / 3 / 4` | 直达鼠标、键盘、散热、灯光 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 前后切页 |
 | `Tab` / `Shift+Tab` | 在可用控件间移动 |
 | 方向键、`Enter`、空格 | 调整滑块、选择或激活控件 |
@@ -50,11 +52,12 @@ C++20 · Win32 · Direct2D · 单个 EXE · 无需安装第三方内核驱动</p
 
 ## 设备与权限
 
-已验证平台为 Windows 11 x64、Ryzen 7 7700、Gigabyte B650M AORUS ELITE AX ICE（BIOS F41）、Logitech PRO X SUPERLIGHT 和两条 Asgard 女武神 DDR5。其他硬件需有相同协议支持。仅凭芯片型号不能确认主板寄存器布局兼容。
+已验证平台为 Windows 11 x64、Ryzen 7 7700、Gigabyte B650M AORUS ELITE AX ICE（BIOS F41）、Logitech PRO X SUPERLIGHT、ilovbee B87（蜂林侧刻）和两条 Asgard 女武神 DDR5。其他硬件需有相同协议支持。仅凭芯片型号不能确认主板寄存器布局兼容。
 
 | 功能 | 接口 | 权限 |
 | --- | --- | --- |
 | 罗技鼠标 | HID++ 2.0，已验证接收器 `046D:C547` | 普通用户 |
+| ilovbee B87 键盘 | BY/CompX 2.4G HID `3554:FA09`（Report `0x13`）与有线 `258A:0199` | 普通用户 |
 | 主板灯光 | IT5701 / IT5702 USB HID | 普通用户 |
 | 主板温度与风扇 | IT8689E，经主板 BIOS 的 `GSA1_ACPIMethod` | 管理员 |
 | 内存灯 | ENE 6K5830，经 BIOS SMBus | 管理员 |
@@ -85,25 +88,25 @@ C++20 · Win32 · Direct2D · 单个 EXE · 无需安装第三方内核驱动</p
 
 ## 性能
 
-在同一台 Windows 11 x64 电脑上，使用相同编译链和 144 DPI，交替运行 3.1（`9cdaed9`）和 3.2 的 `--bench-ui` 各 21 轮。下表列出中位数。首帧从图形初始化开始计时，DWM 布局在内存中绘制。计时不含进程启动、窗口呈现和硬件通信。
+在同一台 Windows 11 x64 电脑上，使用相同编译链和 144 DPI，交替运行 3.2（`e0e770d`）和 3.3 的 `--bench-ui` 各 15 轮。下表列出中位数。首帧从图形初始化开始计时，DWM 布局在内存中绘制。计时不含进程启动、窗口呈现和硬件通信。
 
-| 项目 | 3.1 | 3.2 |
+| 项目 | 3.2 | 3.3 |
 | --- | ---: | ---: |
-| EXE 大小 | 811.0 KiB | 825.0 KiB |
-| 图形初始化及离屏首帧 | 36.60 ms | 36.15 ms |
-| DWM 布局整页重绘 | 2.9528 ms | 2.9418 ms |
-| 离屏整页重绘 | 4.2307 ms | 4.2075 ms |
-| DPI 拖动 | 284.2 µs | 282.8 µs |
-| 亮度拖动 | 170.4 µs | 169.7 µs |
-| 回报率分段选择 | 249.4 µs | 250.0 µs |
-| 色值输入 | 167.6 µs | 171.3 µs |
-| 受限视口往返滚动 | 141.9 µs | 142.8 µs |
-| 活跃面板私有内存 | 16.82 MiB | 16.79 MiB |
-| 活跃面板工作集 | 27.96 MiB | 27.90 MiB |
-| 深度休眠面板私有内存 | 9.88 MiB | 9.71 MiB |
+| EXE 大小 | 825.0 KiB | 903.0 KiB |
+| 图形初始化及离屏首帧 | 34.69 ms | 35.41 ms |
+| DWM 布局整页重绘 | 2.9206 ms | 3.1751 ms |
+| 离屏整页重绘 | 4.1553 ms | 4.2801 ms |
+| DPI 拖动 | 283.8 µs | 286.8 µs |
+| 亮度拖动 | 165.3 µs | 166.3 µs |
+| 回报率分段选择 | 247.2 µs | 247.9 µs |
+| 色值输入 | 166.2 µs | 168.2 µs |
+| 受限视口往返滚动 | 141.2 µs | 143.1 µs |
+| 活跃面板私有内存 | 16.81 MiB | 18.24 MiB |
+| 活跃面板工作集 | 27.59 MiB | 28.02 MiB |
+| 深度休眠面板私有内存 | 10.03 MiB | 10.00 MiB |
 | 深度休眠面板工作集 | 128 KiB | 128 KiB |
 
-切换灯色或深浅模式时会重绘整帧，普通拖动、输入和光标闪烁仍局部更新。色号框新增了原色预览点，输入重绘中位数增加 3.7 µs。系统负载会影响耗时和内存读数。
+3.3 新增键盘 HID 协议栈、87 键矢量插图和第四个导航页，单页局部拖动与滚动中位数变化均在 3 µs 以内，实机三设备并行暖轮询（鼠标 + 键盘 + 主板灯）耗时 48.5 ms。系统负载会影响耗时和内存读数。
 
 工作集与私有内存是两项不同的指标。后台托盘与面板也属于不同进程。面板关闭后退出，托盘继续工作。复测脚本会将原始输出、样本和中位数写到 `dist\bench`。
 
@@ -129,6 +132,7 @@ $checore = if (Test-Path -LiteralPath .\runtime\CheCore.exe) { '.\runtime\CheCor
 & $checore --lights-off
 & $checore --lights-on
 & $checore --rgb Static "#DCEEFF" 85
+& $checore --kb-rgb Reactive "#00FFFF" 100 5
 & $checore --fan-profile Standard
 ```
 

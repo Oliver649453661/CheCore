@@ -22,6 +22,8 @@ D2dPanelApp::D2dPanelApp(int anchorX, int anchorY, bool demo) : _anchorX(anchorX
     if (_liveBri > 0) _lastLitBrightness = _liveBri;
     _liveRamBri = _config.ramBrightness;
     _liveSpd = _config.mbSpeed;
+    _liveKbBri = _config.kbBrightness;
+    _liveKbSpd = _config.kbSpeed;
 }
 
 D2dPanelApp::~D2dPanelApp() {
@@ -141,14 +143,17 @@ float D2dPanelApp::PageHeight() const {
     switch (_page) {
     case Page::Mouse:
         return kViewportH + (_dpiFineTuneOpen ? kFineH : 0) + (_confirmFlashVisible ? kConfirmH : 0);
+    case Page::Keyboard:
+        return kViewportH;
     case Page::Cooling:
         if (!_snap.isAdmin || !_snap.fans.connected) return kViewportH;
         return std::max(kViewportH, FanDrawerY() + (_fanDrawerOpen ? (FanManual() ? 116 : 186) : 5));
     case Page::Lighting:
-        return kViewportH + (_confirmLightVisible ? kConfirmH : 0) +
+        return 496.0f + (_confirmLightVisible ? kConfirmH : 0) +
                (_snap.isAdmin && _snap.ramRgb.available && _config.ramEnabled && !_config.syncRamWithMotherboard
                     ? kRamEditH
-                    : 0);
+                    : 0) +
+               (_snap.keyboard.connected && _config.kbEnabled && !_config.syncKbWithMotherboard ? kKbEditH : 0);
     }
     return kViewportH;
 }

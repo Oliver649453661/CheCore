@@ -10,6 +10,7 @@ namespace checore::d2d_icons {
 // Path resources belong to the factory, so a soft trim can keep the artwork.
 enum class Glyph {
     Mouse,
+    Keyboard,
     Fan,
     Light,
     Refresh,
@@ -51,6 +52,12 @@ enum class Glyph {
     PcbPlates,
     PcbSockets,
     PcbLatch,
+    KbRow0,
+    KbRow1,
+    KbRow2,
+    KbRow3,
+    KbRow4,
+    KbRow5,
     Count
 };
 
@@ -131,6 +138,14 @@ struct IconGeometryCache {
         case Mouse:
             p.Rect(5, 2, 14, 20, 7);
             p.Line(12, 6, 12, 9.5f);
+            break;
+        case Keyboard:
+            p.Rect(2, 5, 20, 14, 2.5f);
+            for (float kx : {6.f, 10.f, 14.f, 18.f}) {
+                p.Line(kx, 9.0f, kx + 0.1f, 9.0f);
+                p.Line(kx, 12.2f, kx + 0.1f, 12.2f);
+            }
+            p.Line(7.5f, 15.5f, 16.5f, 15.5f);
             break;
         case Fan:
             for (int blade = 0; blade < 4; ++blade) {
@@ -483,6 +498,64 @@ struct IconGeometryCache {
             p.End();
             p.Line(13, 61.5f, 59, 61.5f);
             break;
+        // ilovbee B87 TKL keycap rows grouped by gradient shade (100x100 space, centered around y=44).
+        case KbRow0: {
+            constexpr float u = 4.75f, g = 0.65f, y0 = 24.5f, h = 4.9f;
+            auto key = [&](float x0, float w) { p.Rect(x0, y0, w - g, h, 0.7f); };
+            key(5.0f, u); // Esc
+            for (int k = 0; k < 4; ++k) key(5.0f + (1.5f + k) * u, u);       // F1..F4
+            for (int k = 0; k < 4; ++k) key(5.0f + (6.0f + k) * u, u);       // F5..F8
+            for (int k = 0; k < 4; ++k) key(5.0f + (10.5f + k) * u, u);      // F9..F12
+            // Nav top left 2 keys (top-right slot holds the CNC metal knob)
+            key(79.2f, u);
+            key(79.2f + u, u);
+            break;
+        }
+        case KbRow1: {
+            constexpr float u = 4.75f, g = 0.65f, y0 = 31.6f, h = 4.9f;
+            auto key = [&](float x0, float w) { p.Rect(x0, y0, w - g, h, 0.7f); };
+            for (int k = 0; k < 13; ++k) key(5.0f + k * u, u);
+            key(5.0f + 13 * u, 2.0f * u); // Backspace
+            for (int k = 0; k < 3; ++k) key(79.2f + k * u, u);
+            break;
+        }
+        case KbRow2: {
+            constexpr float u = 4.75f, g = 0.65f, y0 = 37.4f, h = 4.9f;
+            auto key = [&](float x0, float w) { p.Rect(x0, y0, w - g, h, 0.7f); };
+            key(5.0f, 1.5f * u); // Tab
+            for (int k = 0; k < 12; ++k) key(5.0f + (1.5f + k) * u, u);
+            key(5.0f + 13.5f * u, 1.5f * u); // Backslash
+            for (int k = 0; k < 3; ++k) key(79.2f + k * u, u);
+            break;
+        }
+        case KbRow3: {
+            constexpr float u = 4.75f, g = 0.65f, y0 = 43.2f, h = 4.9f;
+            auto key = [&](float x0, float w) { p.Rect(x0, y0, w - g, h, 0.7f); };
+            key(5.0f, 1.75f * u); // Caps
+            for (int k = 0; k < 11; ++k) key(5.0f + (1.75f + k) * u, u);
+            key(5.0f + 12.75f * u, 2.25f * u); // Enter
+            break;
+        }
+        case KbRow4: {
+            constexpr float u = 4.75f, g = 0.65f, y0 = 49.0f, h = 4.9f;
+            auto key = [&](float x0, float w) { p.Rect(x0, y0, w - g, h, 0.7f); };
+            key(5.0f, 2.25f * u); // LShift
+            for (int k = 0; k < 10; ++k) key(5.0f + (2.25f + k) * u, u);
+            key(5.0f + 12.25f * u, 2.75f * u); // RShift
+            key(79.2f + u, u);                 // Up arrow
+            break;
+        }
+        case KbRow5: {
+            constexpr float u = 4.75f, g = 0.65f, y0 = 54.8f, h = 4.9f;
+            auto key = [&](float x0, float w) { p.Rect(x0, y0, w - g, h, 0.7f); };
+            float cx = 5.0f;
+            for (float w : {1.25f, 1.25f, 1.25f, 6.25f, 1.25f, 1.25f, 1.25f, 1.25f}) {
+                key(cx, w * u);
+                cx += w * u;
+            }
+            for (int k = 0; k < 3; ++k) key(79.2f + k * u, u); // Left, Down, Right
+            break;
+        }
         case Count:
             break;
         }

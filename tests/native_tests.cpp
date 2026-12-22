@@ -75,6 +75,80 @@ bool D2dPanelApp::SelfTest(std::string& report) {
     info[8] = 0x47;
     REQUIRE(HidppClient::DecodeIdentity(3, info).family == MouseFamily::Unknown);
 
+    context = "BY keyboard protocol framing, identity and safety guards";
+    {
+        auto idPkt = ByKeyboardClient::BuildPacket(0x05, 1, 0, 0, {});
+        REQUIRE(idPkt[0] == 0x13 && idPkt[1] == 0x05 && idPkt[2] == 1 && idPkt[19] == 0x19);
+        const std::array<uint8_t, 20> b87Reply = {0x13, 0x05, 0x01, 0x00, 0x0A, 0x03, 0x00, 0x00, 0x00, 0x01,
+                                                  0x54, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8B};
+        auto kbId = ByKeyboardClient::DecodeIdentityReply(b87Reply);
+        REQUIRE(kbId.family == KeyboardFamily::IlovbeeB87 && kbId.finish == KeyboardFinish::BeeForest);
+        REQUIRE(kbId.firmwareVersion == "1.0");
+        auto badCsum = b87Reply;
+        badCsum[19] ^= 1;
+        REQUIRE(ByKeyboardClient::DecodeIdentityReply(badCsum).family == KeyboardFamily::Unknown);
+        auto otherModel = b87Reply;
+        otherModel[10] = 0x99;
+        otherModel[19] = ByKeyboardClient::Checksum(std::span<const uint8_t>(otherModel.data(), 19));
+        REQUIRE(ByKeyboardClient::DecodeIdentityReply(otherModel).family == KeyboardFamily::Unknown);
+
+        std::array<uint8_t, ByKeyboardClient::kLedConfigLen> cfg{};
+        cfg[10] = 12;
+        cfg[14] = 0x01; // wireless
+        cfg[15] = 0;
+        cfg[24] = 10; // 5 min
+        cfg[26] = 0;
+        cfg[80] = 4;    // effect 12 brightness
+        cfg[81] = 0x45; // speed 4, color slot 5
+        cfg[126] = 0x5A;
+        cfg[127] = 0xA5;
+        REQUIRE(ByKeyboardClient::ValidateLedConfig(cfg, true));
+        REQUIRE(!ByKeyboardClient::ValidateLedConfig(cfg, false)); // cross-transport rejected!
+
+        std::array<uint8_t, ByKeyboardClient::kPaletteLen> pal{};
+        pal[12 * 21 + 5 * 3 + 0] = 0x00;
+        pal[12 * 21 + 5 * 3 + 1] = 0xFF;
+        pal[12 * 21 + 5 * 3 + 2] = 0xFF;
+        KeyboardSnapshot decodedKb;
+        REQUIRE(ByKeyboardClient::DecodeLedConfig(cfg, pal, decodedKb));
+        REQUIRE(decodedKb.effectId == 12 && decodedKb.brightness == 4 && decodedKb.speed == 4 &&
+                decodedKb.colorSlot == 5 && decodedKb.activeColorHex == "#00FFFF" && decodedKb.sleepMinutes == 5 &&
+                !decodedKb.winKeyLocked && !decodedKb.knobLightingMode);
+
+        bool palChanged = false;
+        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, pal, true, "Static", 0xA8, 0x55, 0xF7, 75, 3, palChanged));
+        REQUIRE(palChanged && cfg[10] == 1 && cfg[58] == 3 && cfg[59] == 0x20 && cfg[14] == 0x01);
+        REQUIRE(pal[21] == 0xA8 && pal[22] == 0x55 && pal[23] == 0xF7);
+
+        // Second apply with same color must skip rewriting palette
+        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, pal, true, "Static", 0xA8, 0x55, 0xF7, 50, 3, palChanged));
+        REQUIRE(!palChanged && cfg[58] == 2);
+
+        // Turning off keeps valid effect slot with brightness 0
+        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, pal, false, "Static", 0xA8, 0x55, 0xF7, 100, 3, palChanged));
+        REQUIRE(!palChanged && cfg[10] == 1 && cfg[58] == 0);
+
+        // Multicolor modes pick slot 7 and do not touch palette
+        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, pal, true, "Wave", 0x11, 0x22, 0x33, 100, 5, palChanged));
+        REQUIRE(!palChanged && cfg[10] == 6 && cfg[56 + 12] == 4 && cfg[57 + 12] == 0x47);
+
+        // Bus-targeted lighting requests and status summaries
+        AppConfig lcfg;
+        auto kbOnly = LightingRequest::FromConfig(lcfg, false, false, false, true);
+        REQUIRE(!kbOnly.touchMb && !kbOnly.touchRam && kbOnly.touchKb);
+        LightingApplyResult kbRes;
+        kbRes.kbAttempted = true;
+        kbRes.kbOk = true;
+        REQUIRE(kbRes.AllSucceeded() && kbRes.BuildStatusSummary("键盘已应用") == "键盘已应用");
+        LightingApplyResult asleepRes;
+        asleepRes.mbAttempted = true;
+        asleepRes.mbOk = true;
+        asleepRes.kbAttempted = true;
+        asleepRes.kbOk = false;
+        asleepRes.kbError = "键盘休眠";
+        REQUIRE(!asleepRes.AllSucceeded() && asleepRes.BuildStatusSummary("冰蓝").find("键盘休眠") != std::string::npos);
+    }
+
     context = "firmware inventory, mixed memory and truncated tables";
     std::vector<uint8_t> firmware;
     auto append = [&](unsigned type, std::vector<uint8_t> record, std::initializer_list<std::string_view> values) {
@@ -331,6 +405,18 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         panel._page = Page::Lighting;
         REQUIRE(panel.LayoutAndPaint(false));
         REQUIRE(panel.Hit(CID_LIGHT_MASTER_TOGGLE));
+        panel._page = Page::Keyboard;
+        panel._config.syncKbWithMotherboard = false;
+        panel._config.kbEnabled = true;
+        panel._config.kbColorHex = "#22C55E";
+        REQUIRE(panel.LayoutAndPaint(false));
+        const auto kbGreen = art();
+        panel._config.kbColorHex = "#A855F7";
+        REQUIRE(panel.LayoutAndPaint(false) && art() != kbGreen);
+        panel._config.kbEnabled = false;
+        REQUIRE(panel.LayoutAndPaint(false) && art() != kbGreen);
+        panel._snap.keyboard = {};
+        REQUIRE(panel.LayoutAndPaint(false));
         panel._page = Page::Cooling;
         REQUIRE(panel.LayoutAndPaint(false));
     }
@@ -345,7 +431,7 @@ bool D2dPanelApp::SelfTest(std::string& report) {
             a.SyncLiveSlidersFromState();
             REQUIRE(a.InitGraphics());
             const float sc = dpi / 96.0f;
-            for (auto page : {Page::Mouse, Page::Cooling, Page::Lighting}) {
+            for (auto page : {Page::Mouse, Page::Keyboard, Page::Cooling, Page::Lighting}) {
                 for (int state : {0, 1, 2, 3}) {
                     context = std::to_string(dpi) + " DPI " + (dark ? "dark" : "light") + " page " +
                               std::to_string(int(page)) + " state " + std::to_string(state);
@@ -356,6 +442,7 @@ bool D2dPanelApp::SelfTest(std::string& report) {
                     a._selectedFanIndex = state == 2 ? 1 : 0;
                     a._confirmFlashVisible = a._confirmLightVisible = state == 2;
                     a._config.syncRamWithMotherboard = state == 0;
+                    a._config.syncKbWithMotherboard = state != 1;
                     a._snap.fans.channels[1].isAuto = state != 2;
                     a._workAreaPx = {};
                     a._scrollOffset = 0;
@@ -365,8 +452,10 @@ bool D2dPanelApp::SelfTest(std::string& report) {
                     ++frames;
                     REQUIRE(a._layout.MaxScroll() == 0);
                     REQUIRE(a._heroPixels.capacity() == 0);
-                    REQUIRE(a.Hit(CID_PAGE_MOUSE) && a.Hit(CID_PAGE_COOLING) && a.Hit(CID_PAGE_LIGHTING));
+                    REQUIRE(a.Hit(CID_PAGE_MOUSE) && a.Hit(CID_PAGE_KEYBOARD) && a.Hit(CID_PAGE_COOLING) &&
+                            a.Hit(CID_PAGE_LIGHTING));
                     REQUIRE(bool(a.Hit(CID_DPI_SLIDER)) == (page == Page::Mouse));
+                    REQUIRE(bool(a.Hit(CID_KB_BRI_SLIDER)) == (page == Page::Keyboard));
                     REQUIRE(bool(a.Hit(CID_FAN_PROFILE_0)) == (page == Page::Cooling));
                     REQUIRE(bool(a.Hit(CID_LIGHT_BRI_SLIDER)) == (page == Page::Lighting));
                     std::array<bool, CID_COUNT> registered{};
@@ -381,10 +470,13 @@ bool D2dPanelApp::SelfTest(std::string& report) {
                     if (state == 3) {
                         if (page == Page::Mouse)
                             REQUIRE(!a.Hit(CID_FLASH_SLOT1)->enabled && !a.Hit(CID_DPI_SLIDER)->enabled);
+                        if (page == Page::Keyboard)
+                            REQUIRE(!a.Hit(CID_KB_BRI_SLIDER)->enabled && !a.Hit(CID_KB_SLEEP_0)->enabled);
                         if (page == Page::Cooling)
                             REQUIRE(!a.Hit(CID_FAN_PROFILE_1)->enabled && a.Hit(CID_ADMIN_ELEVATE));
                         if (page == Page::Lighting)
-                            REQUIRE(!a.Hit(CID_LIGHT_SAVE_FLASH)->enabled && !a.Hit(CID_RAM_ENABLE_TOGGLE));
+                            REQUIRE(!a.Hit(CID_LIGHT_SAVE_FLASH)->enabled && !a.Hit(CID_RAM_ENABLE_TOGGLE) &&
+                                    !a.Hit(CID_LIGHT_KB_ENABLE_TOGGLE)->enabled);
                     }
                     // Repaint on displaced tile boundaries. This catches a text row
                     // incorrectly culled when it spans two tiles at just one DPI.
@@ -411,9 +503,10 @@ bool D2dPanelApp::SelfTest(std::string& report) {
                     REQUIRE(std::memcmp(px, original.data(), sizeof(uint32_t) * a._surfPxW * baseY) == 0);
                     REQUIRE(std::memcmp(px + endY * a._surfPxW, original.data() + endY * a._surfPxW,
                                         sizeof(uint32_t) * a._surfPxW * (a._surfPxH - endY)) == 0);
-                    const auto* bottom = a.Hit(page == Page::Mouse     ? CID_FLASH_SLOT1
-                                               : page == Page::Cooling ? CID_FAN_PROFILE_0
-                                                                       : CID_LIGHT_BRI_SLIDER);
+                    const auto* bottom = a.Hit(page == Page::Mouse      ? CID_FLASH_SLOT1
+                                               : page == Page::Keyboard ? CID_KB_WINLOCK_TOGGLE
+                                               : page == Page::Cooling  ? CID_FAN_PROFILE_0
+                                                                        : CID_LIGHT_BRI_SLIDER);
                     REQUIRE(bottom);
                     if (bottom->y >= a._layout.FooterY())
                         REQUIRE(a.HitTest(bottom->x + 3, bottom->y + 5) != bottom->id);
@@ -430,9 +523,10 @@ bool D2dPanelApp::SelfTest(std::string& report) {
                     context += " scrollDiff " + std::to_string(scrollDiff);
                     REQUIRE(scrollDiff < 64);
                     if (state != 3) {
-                        auto last = page == Page::Mouse     ? CID_FLASH_SLOT1
-                                    : page == Page::Cooling ? CID_FAN_TILE_4
-                                                            : CID_RAM_ENABLE_TOGGLE;
+                        auto last = page == Page::Mouse      ? CID_FLASH_SLOT1
+                                    : page == Page::Keyboard ? CID_KB_WINLOCK_TOGGLE
+                                    : page == Page::Cooling  ? CID_FAN_TILE_4
+                                                             : CID_LIGHT_KB_ENABLE_TOGGLE;
                         a.Reveal(last);
                         REQUIRE(a.LayoutAndPaint(false));
                         auto* hit = a.Hit(last);
@@ -465,6 +559,13 @@ bool D2dPanelApp::SelfTest(std::string& report) {
     REQUIRE(click(CID_RATE_0) && a._snap.mouse.currentReportRateHz == 125);
     REQUIRE(click(CID_FLASH_SLOT1) && a.Hit(CID_CONFIRM_NO));
     REQUIRE(click(CID_CONFIRM_NO) && !a.Hit(CID_CONFIRM_YES));
+    REQUIRE(click(CID_PAGE_KEYBOARD));
+    REQUIRE(click(CID_KB_SYNC_BTN) && !a._config.syncKbWithMotherboard);
+    REQUIRE(click(CID_KB_MODE_4) && a._config.kbMode == "Reactive");
+    REQUIRE(click(CID_KB_SWATCH_2) && a._config.kbColorHex == "#38BDF8");
+    REQUIRE(click(CID_KB_SLEEP_3) && a._snap.keyboard.sleepMinutes == 10);
+    REQUIRE(click(CID_KB_KNOB_LIGHT) && a._snap.keyboard.knobLightingMode);
+    REQUIRE(click(CID_KB_WINLOCK_TOGGLE) && a._snap.keyboard.winKeyLocked);
     REQUIRE(click(CID_PAGE_COOLING));
     REQUIRE(click(CID_FAN_TILE_0));
     REQUIRE(a.Hit(CID_FAN_DRAWER_MANUAL) && !a.Hit(CID_FAN_DRAWER_MANUAL)->enabled);
@@ -609,6 +710,22 @@ bool D2dPanelApp::SelfTest(std::string& report) {
     SnapshotShmClient::DecodeMouse(sample, decoded);
     REQUIRE(!decoded.connected && decoded.identity.Finish() == ShellFinish::Unknown);
 
+    context = "keyboard identity and state round trip through shared memory";
+    auto kbSample = a._snap.keyboard;
+    kbSample.connected = true;
+    kbSample.identity.family = KeyboardFamily::IlovbeeB87;
+    kbSample.identity.finish = KeyboardFinish::BeeForest;
+    kbSample.sleepMinutes = 10;
+    kbSample.winKeyLocked = true;
+    kbSample.knobLightingMode = true;
+    mouseWriter.WriteKeyboard(kbSample);
+    REQUIRE(reader.ReadCopy(sample));
+    KeyboardSnapshot kbDecoded;
+    SnapshotShmClient::DecodeKeyboard(sample, kbDecoded);
+    REQUIRE(kbDecoded.connected && kbDecoded.identity.family == KeyboardFamily::IlovbeeB87 &&
+            kbDecoded.identity.finish == KeyboardFinish::BeeForest && kbDecoded.sleepMinutes == 10 &&
+            kbDecoded.winKeyLocked && kbDecoded.knobLightingMode && kbDecoded.deviceName == "ilovbee B87");
+
     context = "hardware-independent helpers";
     AppConfig cfg;
     cfg.dpiPresets[0] = -1;
@@ -694,14 +811,14 @@ bool D2dPanelApp::SelfTest(std::string& report) {
     a._useDwmAcrylic = a.ApplyDwmBackdrop();
     if (!a._useDwmAcrylic) SetWindowLongPtrW(hw, GWL_EXSTYLE, WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
     REQUIRE(a.LayoutAndPaint(true));
-    for (int i = 0; i < 6; ++i) {
-        auto* nav = a.Hit(ControlId(CID_PAGE_MOUSE + (i + 1) % 3));
+    for (int i = 0; i < 8; ++i) {
+        auto* nav = a.Hit(ControlId(CID_PAGE_MOUSE + (i + 1) % 4));
         REQUIRE(nav);
         auto pos = MAKELPARAM(int((nav->x + nav->w / 2) * a._dpi / 96), int((nav->y + nav->h / 2) * a._dpi / 96));
         SendMessageW(hw, WM_LBUTTONDOWN, MK_LBUTTON, pos);
         SendMessageW(hw, WM_LBUTTONUP, 0, pos);
         SendMessageW(hw, WM_APP_PAINT_PANEL, 0, 0);
-        REQUIRE(a._page == Page((i + 1) % 3) && !IsWindowVisible(hw));
+        REQUIRE(a._page == Page((i + 1) % 4) && !IsWindowVisible(hw));
         // A page change animates the underline. Idle trimming must wait for
         // the spring to settle even when another part of the panel repaints.
         if (a._selectionAnimating) {

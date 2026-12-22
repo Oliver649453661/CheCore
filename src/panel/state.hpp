@@ -45,4 +45,15 @@ inline bool MouseVisualEquals(const MouseSnapshot& a, const MouseSnapshot& b) {
     return true;
 }
 
+inline bool KeyboardVisualEquals(const KeyboardSnapshot& a, const KeyboardSnapshot& b) {
+    return a.connected == b.connected && a.receiverPresent == b.receiverPresent && a.asleep == b.asleep &&
+           a.isWired == b.isWired && a.isBluetooth == b.isBluetooth && a.identity == b.identity &&
+           a.hasBattery == b.hasBattery && a.batteryPercent == b.batteryPercent &&
+           a.chargingState == b.chargingState && a.hasLighting == b.hasLighting && a.effectId == b.effectId &&
+           a.brightness == b.brightness && a.speed == b.speed && a.colorSlot == b.colorSlot &&
+           a.activeColorHex == b.activeColorHex && a.hasSettings == b.hasSettings &&
+           a.winKeyLocked == b.winKeyLocked && a.sleepMinutes == b.sleepMinutes &&
+           a.knobLightingMode == b.knobLightingMode && a.osMode == b.osMode && a.deviceName == b.deviceName;
+}
+
 } // namespace checore::panel

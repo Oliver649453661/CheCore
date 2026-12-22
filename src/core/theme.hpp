@@ -13,9 +13,11 @@ using Color = uint32_t; // Straight ARGB. Zero denotes an unlit zone, distinct f
 struct Lights {
     Color board = 0, ram = 0;
     bool boardSpectrum = false, ramSpectrum = false;
+    Color keyboard = 0;
+    bool keyboardSpectrum = false;
     constexpr bool operator==(const Lights&) const = default;
-    constexpr Color Primary() const { return board ? board : ram; }
-    constexpr bool Spectrum() const { return board ? boardSpectrum : ramSpectrum; }
+    constexpr Color Primary() const { return board ? board : (ram ? ram : keyboard); }
+    constexpr bool Spectrum() const { return board ? boardSpectrum : (ram ? ramSpectrum : keyboardSpectrum); }
     static Lights FromConfig(const AppConfig& config);
 };
 
@@ -30,7 +32,7 @@ struct Palette {
     Color ink, secondary, muted, disabled;
     Color accent, onAccent, tint, outline, amber, error;
     Color heroStart, heroEnd, heroLine, heroGlow, fanLine;
-    Signal main, memory;
+    Signal main, memory, keyboard;
 };
 
 // Static stops for firmware-driven effects. A phase cannot be read back.

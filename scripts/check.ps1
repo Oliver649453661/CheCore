@@ -57,6 +57,8 @@ $cases = @(
     @('mouse',    'dark',  'preview-dark.png'),
     @('mouse',    'light', 'preview-light.png'),
     @('mouse',    'dark',  'preview-dark-expanded.png','--expanded','--color','#2563EB'),
+    @('keyboard', 'dark',  'preview-keyboard.png','--color','#22C55E'),
+    @('keyboard', 'light', 'preview-keyboard-light.png','--color','#22C55E'),
     @('cooling',  'dark',  'preview-cooling.png','--color','#38BDF8'),
     @('cooling',  'light', 'preview-cooling-light.png','--color','#38BDF8'),
     @('cooling',  'dark',  'preview-curve.png','--expanded','--color','#EF4444'),

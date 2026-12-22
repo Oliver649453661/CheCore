@@ -26,7 +26,7 @@ public:
         else {
             // A process died mid-copy. Keep shutdown metadata, but never
             // advertise partially published hardware state as connected.
-            view->mouseConnected = view->fansConnected = view->ramAvailable = view->mbRgbConnected = 0;
+            view->mouseConnected = view->kbConnected = view->fansConnected = view->ramAvailable = view->mbRgbConnected = 0;
         }
     }
     ~SnapshotWrite() {
@@ -181,6 +181,34 @@ void SnapshotShmClient::WriteMouse(const MouseSnapshot& m) {
     std::snprintf(_view->mouseProto, sizeof(_view->mouseProto), "%s", m.protocolVersion.c_str());
 }
 
+void SnapshotShmClient::WriteKeyboard(const KeyboardSnapshot& kb) {
+    SnapshotWrite guard(_writer.Get(), _view);
+    if (!guard) return;
+    _view->kbConnected = kb.connected ? 1 : 0;
+    _view->kbReceiverPresent = kb.receiverPresent ? 1 : 0;
+    _view->kbAsleep = kb.asleep ? 1 : 0;
+    _view->kbIsWired = kb.isWired ? 1 : 0;
+    _view->kbIsBluetooth = kb.isBluetooth ? 1 : 0;
+    _view->kbHasBattery = kb.hasBattery ? 1 : 0;
+    _view->kbHasLighting = kb.hasLighting ? 1 : 0;
+    _view->kbHasSettings = kb.hasSettings ? 1 : 0;
+    _view->kbFamily = static_cast<uint8_t>(kb.identity.family);
+    _view->kbFinish = static_cast<uint8_t>(kb.identity.finish);
+    _view->kbWinKeyLocked = kb.winKeyLocked ? 1 : 0;
+    _view->kbKnobLightingMode = kb.knobLightingMode ? 1 : 0;
+    _view->kbBatteryPct = kb.batteryPercent;
+    _view->kbChargingState = static_cast<int32_t>(kb.chargingState);
+    _view->kbEffectId = kb.effectId;
+    _view->kbBrightness = kb.brightness;
+    _view->kbSpeed = kb.speed;
+    _view->kbColorSlot = kb.colorSlot;
+    _view->kbSleepMinutes = kb.sleepMinutes;
+    _view->kbOsMode = kb.osMode;
+    std::snprintf(_view->kbName, sizeof(_view->kbName), "%s", kb.deviceName.c_str());
+    std::snprintf(_view->kbColorHex, sizeof(_view->kbColorHex), "%s", kb.activeColorHex.c_str());
+    std::snprintf(_view->kbFwVer, sizeof(_view->kbFwVer), "%s", kb.identity.firmwareVersion.c_str());
+}
+
 void SnapshotShmClient::WriteMotherboard(const SystemSnapshot& s, bool fanManualOverride) {
     SnapshotWrite guard(_writer.Get(), _view);
     if (!guard) return;
@@ -251,11 +279,44 @@ void SnapshotShmClient::DecodeMouse(const SharedSnapshotShm& c, MouseSnapshot& m
     mouse.protocolVersion.assign(c.mouseProto, strnlen(c.mouseProto, sizeof(c.mouseProto)));
 }
 
+void SnapshotShmClient::DecodeKeyboard(const SharedSnapshotShm& c, KeyboardSnapshot& kb) {
+    kb.connected = c.kbConnected != 0;
+    kb.receiverPresent = c.kbReceiverPresent != 0;
+    kb.asleep = c.kbAsleep != 0;
+    kb.isWired = c.kbIsWired != 0;
+    kb.isBluetooth = c.kbIsBluetooth != 0;
+    kb.hasBattery = c.kbHasBattery != 0;
+    kb.hasLighting = c.kbHasLighting != 0;
+    kb.hasSettings = c.kbHasSettings != 0;
+    kb.identity = {};
+    if ((kb.connected || kb.asleep) && c.kbFamily == static_cast<uint8_t>(KeyboardFamily::IlovbeeB87)) {
+        kb.identity.family = KeyboardFamily::IlovbeeB87;
+        kb.identity.finish = c.kbFinish == static_cast<uint8_t>(KeyboardFinish::BeeForest)
+                                 ? KeyboardFinish::BeeForest
+                                 : KeyboardFinish::Unknown;
+    }
+    kb.identity.firmwareVersion.assign(c.kbFwVer, strnlen(c.kbFwVer, sizeof(c.kbFwVer)));
+    kb.winKeyLocked = c.kbWinKeyLocked != 0;
+    kb.knobLightingMode = c.kbKnobLightingMode != 0;
+    kb.batteryPercent = c.kbBatteryPct;
+    kb.chargingState = static_cast<ChargingState>(c.kbChargingState);
+    kb.effectId = c.kbEffectId;
+    kb.brightness = c.kbBrightness;
+    kb.speed = c.kbSpeed;
+    kb.colorSlot = c.kbColorSlot;
+    kb.sleepMinutes = c.kbSleepMinutes;
+    kb.osMode = c.kbOsMode;
+    kb.deviceName.assign(c.kbName, strnlen(c.kbName, sizeof(c.kbName)));
+    if (kb.deviceName.empty()) kb.deviceName = "未检测到兼容键盘";
+    kb.activeColorHex.assign(c.kbColorHex, strnlen(c.kbColorHex, sizeof(c.kbColorHex)));
+}
+
 bool SnapshotShmClient::ReadIntoSnapshot(SystemSnapshot& s) const {
     SharedSnapshotShm c{};
     if (!ReadCopy(c)) return false;
     s.isAdmin = IsAdministrator();
     DecodeMouse(c, s.mouse);
+    DecodeKeyboard(c, s.keyboard);
     s.motherboardRgb.connected = c.mbRgbConnected != 0;
     s.fans.connected = c.fansConnected != 0;
     s.fans.hasTrustedBiosBaseline = c.fansHasBaseline != 0;

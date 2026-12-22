@@ -30,12 +30,12 @@ void D2dPanelApp::Painter::Header() {
          app._isDark ? L"浅色外观" : L"深色外观");
     tool(CID_EXIT_BTN, Glyph::Power, x + kContentW - 32, L"退出 CheCore 和托盘");
 
-    constexpr Glyph symbols[] = {Glyph::Mouse, Glyph::Fan, Glyph::Light};
-    constexpr auto labels = std::array{L"鼠标", L"散热", L"灯光"};
-    constexpr float step = kContentW / 3;
+    constexpr Glyph symbols[] = {Glyph::Mouse, Glyph::Keyboard, Glyph::Fan, Glyph::Light};
+    constexpr auto labels = std::array{L"鼠标", L"键盘", L"散热", L"灯光"};
+    constexpr float step = kContentW / 4;
     const float base = bounds.ViewTop();
     if (Row(base - 41, 41)) Line(x, base - 0.5f, x + kContentW, base - 0.5f, p.divider);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         const ControlId id = ControlId(CID_PAGE_MOUSE + i);
         const float sx = x + step * i;
         Track(id, sx, base - 41, step, 40, true, {}, false);
@@ -43,15 +43,15 @@ void D2dPanelApp::Painter::Header() {
         const bool active = int(app._page) == i, hot = app._hoverId == id;
         const Color ink = active ? p.accent : hot ? p.ink : p.secondary;
         if (hot || app._pressedId == id)
-            Box(sx + 4, base - 39, step - 8, 33, 8, app._pressedId == id ? p.press : p.hover);
-        Icon(symbols[i], sx + step / 2 - 27, base - 31, 18, ink);
-        Text(labels[i], app._tfTitle, sx + step / 2 - 2, base - 39, 48, 34, ink);
+            Box(sx + 3, base - 39, step - 6, 33, 8, app._pressedId == id ? p.press : p.hover);
+        Icon(symbols[i], sx + step / 2 - 25, base - 31, 18, ink);
+        Text(labels[i], app._tfTitle, sx + step / 2 - 2, base - 39, 44, 34, ink);
     }
     if (Row(base - 5, 5)) {
         bool moving = false;
         float stretch = 0, glow = 0;
         float pos = app._pageIndicator.Position(int(app._page), dt, animate, moving, stretch, glow, app._paintSeq);
-        float half = 35 * (1 + stretch);
+        float half = 26 * (1 + stretch);
         const float left = x + step * (pos + 0.5f) - half;
         if (auto* band = app._brushes.spectrum; p.lights.Spectrum() && band) {
             band->SetStartPoint({left, base});
@@ -91,17 +91,25 @@ void D2dPanelApp::Painter::Footer() {
                 dynamicStatus = count ? std::to_wstring(count) + L" 路风扇在线" : L"未检测到转速";
                 status = dynamicStatus;
             }
+        } else if (app._page == Page::Keyboard) {
+            ready = snap.keyboard.connected;
+            status = ready ? L"键盘已连接" : snap.keyboard.asleep ? L"键盘休眠中" : L"键盘已离线";
         } else if (app._page == Page::Lighting) {
             const bool ram = snap.isAdmin && snap.ramRgb.available;
-            ready = snap.motherboardRgb.connected || ram;
+            const bool kb = snap.keyboard.connected;
+            ready = snap.motherboardRgb.connected || ram || kb;
             if (!ready)
                 status = L"灯光设备未连接";
             else if (!app._config.lightsEnabled)
                 status = L"灯光已关闭";
-            else if (snap.motherboardRgb.connected && ram && app._config.ramEnabled)
-                status = app._config.syncRamWithMotherboard ? L"主板与内存同步" : L"内存独立调色";
+            else if (snap.motherboardRgb.connected && (ram || kb))
+                status = (app._config.syncRamWithMotherboard && app._config.syncKbWithMotherboard)
+                             ? L"全设备灯光同步"
+                             : L"包含独立调色设备";
             else
-                status = snap.motherboardRgb.connected ? L"主板灯控已连接" : L"内存灯已连接";
+                status = snap.motherboardRgb.connected ? L"主板灯控已连接"
+                         : ram                         ? L"内存灯已连接"
+                                                       : L"键盘灯控已连接";
         } else {
             ready = snap.mouse.connected;
             status = ready ? L"鼠标已连接" : L"鼠标已离线";
@@ -225,6 +233,97 @@ void D2dPanelApp::Painter::MousePage() {
     Button(CID_FLASH_SLOT1, right - 84, onboard + 19, 84, 34, L"写入 S1", Glyph::Save, true,
            has && m.onboardProfileFormat == 4, L"确认后写入 5 档 DPI 和回报率，并校验 CRC16");
     if (app._confirmFlashVisible) Confirm(onboard + 68, true);
+}
+
+void D2dPanelApp::Painter::KeyboardPage() {
+    const auto& kb = app._snap.keyboard;
+    const auto& c = app._config;
+    const float right = x + kContentW;
+    const bool online = kb.connected;
+    const bool synced = c.syncKbWithMotherboard;
+    const bool lit = c.lightsEnabled && c.kbEnabled;
+
+    if (record || Row(y + 142, 32)) {
+        Caption(Glyph::Light, L"键盘背光", y + 144);
+        Button(CID_KB_SYNC_BTN, right - 151, y + 142, 99, 30, synced ? L"同步主板" : L"独立调色",
+               synced ? Glyph::Link : Glyph::Unlink, synced && online, online, L"切换同步主板或独立调色");
+        Switch(CID_KB_ENABLE_TOGGLE, app._kbToggleAnim, right - 37, y + 147, lit, online,
+               L"键盘背光开关");
+    }
+
+    const std::string& activeMode = synced ? c.mbMode : c.kbMode;
+    const std::string& activeHex = synced ? c.mbColorHex : c.kbColorHex;
+    const int activeBri = (synced && app._draggingSlider != CID_KB_BRI_SLIDER) ? app._liveBri : app._liveKbBri;
+    const int activeSpd = (synced && app._draggingSlider != CID_KB_SPD_SLIDER)
+                              ? std::clamp(1 + (app._liveSpd - 1) * 4 / 5, 1, 5)
+                              : app._liveKbSpd;
+
+    int selectedMode = -1;
+    for (int i = 0; i < 5; ++i) {
+        if (_stricmp(activeMode.c_str(), kKbModeIds[i]) == 0) {
+            selectedMode = i;
+            break;
+        }
+    }
+    if (record || Row(y + 180, 34)) {
+        std::array<Option, 5> modes;
+        for (int i = 0; i < 5; ++i) modes[i] = {kKbModeLabelsW[i], online};
+        Segments(CID_KB_MODE_0, x, y + 180, kContentW, 34, modes, lit ? selectedMode : -1, app._tfBody,
+                 &app._kbModeLens);
+    }
+
+    if (record || Row(y + 224, 30)) {
+        Swatches(CID_KB_SWATCH_0, x, y + 224, kContentW, activeHex, online);
+    }
+
+    auto slider = [&](ControlId id, float top, std::wstring_view name, int value, bool speed, bool enabled) {
+        if (!record && !Row(top, 24)) return;
+        Text(name, app._tfBody, x, top, 54, 24, enabled ? p.secondary : p.muted);
+        Slider(id, x + 54, top, kContentW - 102, speed ? (value - 1) / 4.0f : value / 100.0f, enabled);
+        if (Row(top, 24))
+            Text(!enabled ? L"—"
+                 : speed  ? L"L" + std::to_wstring(value)
+                          : std::to_wstring(value) + L"%",
+                 app._tfMonoSm, right - 42, top, 42, 24, p.ink, Right);
+    };
+    slider(CID_KB_BRI_SLIDER, y + 264, L"亮度", activeBri, false, online);
+    slider(CID_KB_SPD_SLIDER, y + 298, L"速度", activeSpd, true, online && lit && selectedMode > 0);
+
+    const float sy = y + 334;
+    const bool canSet = online && kb.hasSettings;
+    if (Row(sy, 32)) {
+        Line(x, sy, right, sy, p.divider);
+        Caption(Glyph::Chip, L"自动休眠", sy + 10);
+        std::wstring sleepText = !canSet                ? L"—"
+                                 : kb.sleepMinutes == 0 ? L"不休眠"
+                                                        : std::to_wstring(kb.sleepMinutes) + L" 分钟";
+        Text(sleepText, app._tfSmall, right - 88, sy + 10, 88, 24, p.muted, Right);
+    }
+    int sleepIdx = -1;
+    if (canSet) {
+        for (int i = 0; i < 5; ++i)
+            if (kb.sleepMinutes == kKbSleepVals[i]) {
+                sleepIdx = i;
+                break;
+            }
+    }
+    if (record || Row(sy + 39, 32)) {
+        std::array<Option, 5> sleeps;
+        for (int i = 0; i < 5; ++i) sleeps[i] = {kKbSleepLabelsW[i], canSet};
+        Segments(CID_KB_SLEEP_0, x, sy + 39, kContentW, 32, sleeps, sleepIdx, app._tfSmall, &app._kbSleepLens);
+    }
+
+    const float by = sy + 79;
+    if (record || Row(by, 32)) {
+        Text(L"旋钮", app._tfBody, x, by, 38, 32, canSet ? p.secondary : p.muted);
+        const std::array knobs = {Option{L"音量", canSet, L"旋钮调节系统音量与静音"},
+                                  Option{L"灯效", canSet, L"旋钮调节背光亮度与灯效"}};
+        Segments(CID_KB_KNOB_MEDIA, x + 40, by, 112, 32, knobs, canSet ? (kb.knobLightingMode ? 1 : 0) : -1,
+                 app._tfSmall, &app._kbKnobLens);
+        Text(L"锁 Win", app._tfBody, right - 98, by, 54, 32, canSet ? p.secondary : p.muted, Right);
+        Switch(CID_KB_WINLOCK_TOGGLE, app._kbWinLockAnim, right - 37, by + 6, canSet && kb.winKeyLocked, canSet,
+               L"锁定或解锁 Windows 键");
+    }
 }
 
 void D2dPanelApp::Painter::CoolingPage() {
@@ -428,6 +527,28 @@ void D2dPanelApp::Painter::LightingPage() {
             slider(CID_RAM_BRI_SLIDER, ry + 117, L"亮度", app._liveRamBri, false, true);
         }
     }
+
+    const float ramExtra = (ram && c.ramEnabled && !synced) ? kRamEditH : 0;
+    const float ky = ry + 68 + ramExtra;
+    const auto& kb = app._snap.keyboard;
+    const bool kbOnline = kb.connected;
+    const bool kbSynced = c.syncKbWithMotherboard;
+    if (Row(ky, 64)) {
+        Line(x, ky, right, ky, p.divider);
+        Caption(Glyph::Keyboard, L"键盘灯光", ky + 15);
+        std::wstring kinfo = kbOnline     ? (kb.isWired ? L"ilovbee B87  ·  USB 有线" : L"ilovbee B87  ·  2.4G")
+                             : kb.asleep  ? L"ilovbee B87  ·  休眠中"
+                                          : L"未检测到兼容键盘";
+        Text(kinfo, app._tfSmall, x + 25, ky + 41, 185, 20, p.muted);
+    }
+    Button(CID_LIGHT_KB_SYNC_BTN, right - 157, ky + 20, 103, 32, kbSynced ? L"同步主板" : L"独立调色",
+           kbSynced ? Glyph::Link : Glyph::Unlink, kbSynced && kbOnline, kbOnline, L"切换同步或独立调色");
+    Switch(CID_LIGHT_KB_ENABLE_TOGGLE, app._lightKbToggleAnim, right - 37, ky + 26, c.kbEnabled, kbOnline,
+           L"键盘灯开关，受总开关控制");
+    if (kbOnline && c.kbEnabled && !kbSynced) {
+        Swatches(CID_LIGHT_KB_SWATCH_0, x, ky + 76, kContentW, c.kbColorHex, true);
+        slider(CID_LIGHT_KB_BRI_SLIDER, ky + 117, L"亮度", app._liveKbBri, false, true);
+    }
 }
 
 void D2dPanelApp::Painter::Overlays() {
@@ -502,6 +623,9 @@ void D2dPanelApp::Painter::Paint(bool interior, bool live) {
         switch (app._page) {
         case Page::Mouse:
             MousePage();
+            break;
+        case Page::Keyboard:
+            KeyboardPage();
             break;
         case Page::Cooling:
             CoolingPage();

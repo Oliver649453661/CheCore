@@ -21,13 +21,17 @@ struct HidDeviceInfo {
 namespace hid {
 constexpr uint16_t kLogitechVid = 0x046D;
 constexpr uint16_t kIteVid = 0x048D;
+constexpr uint16_t kCompxVid = 0x3554;
+constexpr uint16_t kSinoWealthVid = 0x258A;
 
 std::vector<HidDeviceInfo> EnumerateByVid(uint16_t vid);
 std::vector<HidDeviceInfo> EnumerateLogitechHidppLongDevices();
+std::vector<HidDeviceInfo> EnumerateByVidOverlapped(uint16_t vid);
 
 UniqueHandle OpenSync(const std::wstring& devicePath);
 UniqueHandle OpenOverlapped(const std::wstring& devicePath);
 
+bool FlushQueue(HANDLE h);
 bool SetFeature(HANDLE h, const uint8_t* buf, size_t len);
 bool GetFeature(HANDLE h, uint8_t* buf, size_t len);
 

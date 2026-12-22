@@ -9,6 +9,10 @@ MouseSnapshot HardwareHub::ReadMouseSnapshot(bool forceRescan) {
     return _mouse.ReadSnapshot(forceRescan);
 }
 
+KeyboardSnapshot HardwareHub::ReadKeyboardSnapshot(bool forceRescan, bool respectUserIdle) {
+    return _keyboard.ReadSnapshot(forceRescan, respectUserIdle);
+}
+
 SystemSnapshot HardwareHub::ReadMotherboardSnapshot(bool forceRescan) {
     SystemSnapshot snap;
     snap.isAdmin = IsAdministrator();
@@ -30,27 +34,41 @@ SystemSnapshot HardwareHub::ReadMotherboardSnapshot(bool forceRescan) {
 }
 
 SystemSnapshot HardwareHub::ReadFullSnapshot(bool forceRescan) {
-    // USB HID mouse (VID_046D) and motherboard buses (IT5701 + GSA1 ACPI) are independent — probe in parallel!
-    struct MouseTask {
+    // USB HID peripherals (mouse + keyboard) and motherboard buses (IT5701 + GSA1 ACPI) are independent.
+    struct PeripheralTask {
         HardwareHub* hub;
         bool force;
-        MouseSnapshot out;
-    } task{ this, forceRescan, {} };
+        MouseSnapshot mouse;
+        KeyboardSnapshot kb;
+    } task{ this, forceRescan, {}, {} };
 
     auto mouseProc = [](LPVOID p) -> DWORD WINAPI {
-        auto* t = static_cast<MouseTask*>(p);
-        t->out = t->hub->ReadMouseSnapshot(t->force);
+        auto* t = static_cast<PeripheralTask*>(p);
+        t->mouse = t->hub->ReadMouseSnapshot(t->force);
+        return 0;
+    };
+    auto kbProc = [](LPVOID p) -> DWORD WINAPI {
+        auto* t = static_cast<PeripheralTask*>(p);
+        t->kb = t->hub->ReadKeyboardSnapshot(t->force, false);
         return 0;
     };
 
-    HANDLE hThread = CreateThread(nullptr, 64 * 1024, mouseProc, &task, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    HANDLE hMouse = CreateThread(nullptr, 64 * 1024, mouseProc, &task, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    HANDLE hKb = CreateThread(nullptr, 64 * 1024, kbProc, &task, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
     SystemSnapshot snap = ReadMotherboardSnapshot(forceRescan);
-    if (hThread) {
-        WaitForSingleObject(hThread, INFINITE);
-        CloseHandle(hThread);
-        snap.mouse = std::move(task.out);
+    if (hMouse) {
+        WaitForSingleObject(hMouse, INFINITE);
+        CloseHandle(hMouse);
+        snap.mouse = std::move(task.mouse);
     } else {
         snap.mouse = ReadMouseSnapshot(forceRescan);
+    }
+    if (hKb) {
+        WaitForSingleObject(hKb, INFINITE);
+        CloseHandle(hKb);
+        snap.keyboard = std::move(task.kb);
+    } else {
+        snap.keyboard = ReadKeyboardSnapshot(forceRescan, false);
     }
     return snap;
 }
@@ -80,62 +98,125 @@ bool HardwareHub::WriteMouseOnboardSlot1(const int dpiPresets[5], int defaultInd
     return true;
 }
 
+bool HardwareHub::SetKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, std::string& err) {
+    return _keyboard.ApplySettings(sleepMinutes, knobLightingMode, winKeyLocked, err);
+}
+
 LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req) {
     LightingApplyResult res;
-    bool on = req.lightsEnabled;
+    const bool on = req.lightsEnabled;
+    const bool kbOn = on && req.kbEnabled;
+    const std::string kbMode = kbOn ? (req.syncKbWithMotherboard ? req.mbMode : req.kbMode) : "Off";
+    uint8_t kbR = 255, kbG = 255, kbB = 255;
+    AppConfig::ParseHexRgb(req.syncKbWithMotherboard ? req.mbColorHex : req.kbColorHex, kbR, kbG, kbB);
+    const int kbBri = kbOn ? (req.syncKbWithMotherboard ? req.mbBrightness : req.kbBrightness) : 0;
+    const int kbSpd = req.syncKbWithMotherboard
+                          ? std::clamp(1 + (std::clamp(req.mbSpeed, 1, 6) - 1) * 4 / 5, 1, 5)
+                          : std::clamp(req.kbSpeed, 1, 5);
+
+    // Pure keyboard update: skip IT5701 and SMBus completely.
+    if (!req.touchMb && !req.touchRam && req.touchKb) {
+        res.kbAttempted = true;
+        res.kbOk = _keyboard.ApplyLighting(kbOn, kbMode, kbR, kbG, kbB, kbBri, kbSpd, res.kbError);
+        return res;
+    }
+
+    const bool wantMb = req.touchMb;
+    const bool wantRam = req.touchRam && IsAdministrator();
+    const bool wantKb = req.touchKb;
+
+    struct KbLightTask {
+        ByKeyboardClient* ctrl;
+        bool enabled;
+        std::string mode;
+        uint8_t r, g, b;
+        int bri, spd;
+        bool attempted = false;
+        bool ok = false;
+        std::string err;
+    } kbTask{ &_keyboard, kbOn, kbMode, kbR, kbG, kbB, kbBri, kbSpd, false, false, {} };
+
+    auto kbProc = [](LPVOID p) -> DWORD WINAPI {
+        auto* t = static_cast<KbLightTask*>(p);
+        std::string err;
+        t->ok = t->ctrl->ApplyLighting(t->enabled, t->mode, t->r, t->g, t->b, t->bri, t->spd, err);
+        if (t->ok || err != "键盘未连接") {
+            t->attempted = true;
+            t->err = std::move(err);
+        }
+        return 0;
+    };
+
+    HANDLE hKbThread = wantKb
+                           ? CreateThread(nullptr, 64 * 1024, kbProc, &kbTask, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)
+                           : nullptr;
+
     uint8_t mbR = 255, mbG = 255, mbB = 255;
     AppConfig::ParseHexRgb(req.mbColorHex, mbR, mbG, mbB);
     RgbEffectMode mbMode = on ? It5702RgbController::ParseModeName(req.mbMode) : RgbEffectMode::Off;
     int mbBri = on ? req.mbBrightness : 0;
 
-    if (!IsAdministrator()) {
+    if (wantMb && !wantRam) {
+        res.mbAttempted = true;
         res.mbOk = _mbRgb.SetAllZones(mbMode, mbR, mbG, mbB, mbBri, req.mbSpeed, req.saveMotherboardFlash,
                                       res.mbFlashSaved, res.mbError);
-        return res;
+    } else if (wantRam) {
+        // Parallelize independent buses: IT5701 USB HID (zero COM) runs concurrently on a 64KB helper thread
+        // while the calling thread keeps WMI COM affinity for ENE DDR5 SMBus writes.
+        struct MbLightTask {
+            It5702RgbController* ctrl;
+            RgbEffectMode mode;
+            uint8_t r, g, b;
+            int bri, spd;
+            bool saveFlash;
+            bool ok = false;
+            bool flashSaved = false;
+            std::string err;
+        } mbTask{ &_mbRgb, mbMode, mbR, mbG, mbB, mbBri, req.mbSpeed, req.saveMotherboardFlash, false, false, {} };
+
+        auto mbProc = [](LPVOID p) -> DWORD WINAPI {
+            auto* t = static_cast<MbLightTask*>(p);
+            t->ok = t->ctrl->SetAllZones(t->mode, t->r, t->g, t->b, t->bri, t->spd, t->saveFlash, t->flashSaved, t->err);
+            return 0;
+        };
+
+        HANDLE hMbThread = wantMb
+                               ? CreateThread(nullptr, 64 * 1024, mbProc, &mbTask, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)
+                               : nullptr;
+
+        res.ramAttempted = true;
+        bool ramOn = on && req.ramEnabled;
+        std::string ramMode = ramOn
+            ? (req.syncRamWithMotherboard ? It5702RgbController::MapMbModeToRamMode(req.mbMode) : req.ramMode)
+            : "Off";
+        uint8_t rR = 255, rG = 255, rB = 255;
+        AppConfig::ParseHexRgb(req.syncRamWithMotherboard ? req.mbColorHex : req.ramColorHex, rR, rG, rB);
+        int ramBri = ramOn ? (req.syncRamWithMotherboard ? req.mbBrightness : req.ramBrightness) : 0;
+        int ramSpd = req.syncRamWithMotherboard ? std::max(1, std::min(5, req.mbSpeed)) : req.ramSpeed;
+
+        res.ramOk = _ramRgb.ApplyAllDimms(ramMode, rR, rG, rB, ramBri, ramSpd, res.ramError);
+
+        if (wantMb) {
+            res.mbAttempted = true;
+            if (hMbThread) {
+                WaitForSingleObject(hMbThread, INFINITE);
+                CloseHandle(hMbThread);
+                res.mbOk = mbTask.ok;
+                res.mbFlashSaved = mbTask.flashSaved;
+                res.mbError = std::move(mbTask.err);
+            } else {
+                res.mbOk = _mbRgb.SetAllZones(mbMode, mbR, mbG, mbB, mbBri, req.mbSpeed, req.saveMotherboardFlash,
+                                              res.mbFlashSaved, res.mbError);
+            }
+        }
     }
 
-    // Parallelize independent buses: IT5701 USB HID (zero COM) runs concurrently on a 64KB helper thread
-    // while the calling thread keeps WMI COM affinity for ENE DDR5 SMBus writes!
-    struct MbLightTask {
-        It5702RgbController* ctrl;
-        RgbEffectMode mode;
-        uint8_t r, g, b;
-        int bri, spd;
-        bool saveFlash;
-        bool ok = false;
-        bool flashSaved = false;
-        std::string err;
-    } mbTask{ &_mbRgb, mbMode, mbR, mbG, mbB, mbBri, req.mbSpeed, req.saveMotherboardFlash, false, false, {} };
-
-    auto mbProc = [](LPVOID p) -> DWORD WINAPI {
-        auto* t = static_cast<MbLightTask*>(p);
-        t->ok = t->ctrl->SetAllZones(t->mode, t->r, t->g, t->b, t->bri, t->spd, t->saveFlash, t->flashSaved, t->err);
-        return 0;
-    };
-
-    HANDLE hMbThread = CreateThread(nullptr, 64 * 1024, mbProc, &mbTask, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
-
-    res.ramAttempted = true;
-    bool ramOn = on && req.ramEnabled;
-    std::string ramMode = ramOn
-        ? (req.syncRamWithMotherboard ? It5702RgbController::MapMbModeToRamMode(req.mbMode) : req.ramMode)
-        : "Off";
-    uint8_t rR = 255, rG = 255, rB = 255;
-    AppConfig::ParseHexRgb(req.syncRamWithMotherboard ? req.mbColorHex : req.ramColorHex, rR, rG, rB);
-    int ramBri = ramOn ? (req.syncRamWithMotherboard ? req.mbBrightness : req.ramBrightness) : 0;
-    int ramSpd = req.syncRamWithMotherboard ? std::max(1, std::min(5, req.mbSpeed)) : req.ramSpeed;
-
-    res.ramOk = _ramRgb.ApplyAllDimms(ramMode, rR, rG, rB, ramBri, ramSpd, res.ramError);
-
-    if (hMbThread) {
-        WaitForSingleObject(hMbThread, INFINITE);
-        CloseHandle(hMbThread);
-        res.mbOk = mbTask.ok;
-        res.mbFlashSaved = mbTask.flashSaved;
-        res.mbError = std::move(mbTask.err);
-    } else {
-        res.mbOk = _mbRgb.SetAllZones(mbMode, mbR, mbG, mbB, mbBri, req.mbSpeed, req.saveMotherboardFlash,
-                                      res.mbFlashSaved, res.mbError);
+    if (hKbThread) {
+        WaitForSingleObject(hKbThread, INFINITE);
+        CloseHandle(hKbThread);
+        res.kbAttempted = kbTask.attempted;
+        res.kbOk = kbTask.ok;
+        res.kbError = std::move(kbTask.err);
     }
     return res;
 }
@@ -206,6 +287,38 @@ JsonValue HardwareHub::RunFullProbeJson() {
     mouse.Set("isOnboardMode", s.mouse.hasOnboardProfiles ? JsonValue::MakeBool(s.mouse.isOnboardMode) : JsonValue::MakeNull());
     mouse.Set("error", s.mouse.lastError.empty() ? JsonValue::MakeNull() : JsonValue::MakeString(s.mouse.lastError));
     root.Set("mouse", std::move(mouse));
+
+    JsonValue kb = JsonValue::MakeObject();
+    kb.Set("connected", JsonValue::MakeBool(s.keyboard.connected));
+    kb.Set("receiverPresent", JsonValue::MakeBool(s.keyboard.receiverPresent));
+    kb.Set("asleep", JsonValue::MakeBool(s.keyboard.asleep));
+    kb.Set("deviceName", JsonValue::MakeString(s.keyboard.deviceName));
+    kb.Set("vendorId", JsonValue::MakeString(hex16(s.keyboard.vendorId)));
+    kb.Set("productId", JsonValue::MakeString(hex16(s.keyboard.productId)));
+    if (s.keyboard.identity.family == KeyboardFamily::IlovbeeB87) {
+        kb.Set("family", JsonValue::MakeString("ilovbee-b87"));
+        kb.Set("finish", JsonValue::MakeString("bee-forest"));
+    }
+    if (!s.keyboard.identity.firmwareVersion.empty())
+        kb.Set("firmwareVersion", JsonValue::MakeString(s.keyboard.identity.firmwareVersion));
+    kb.Set("isWired", JsonValue::MakeBool(s.keyboard.isWired));
+    kb.Set("isBluetooth", JsonValue::MakeBool(s.keyboard.isBluetooth));
+    kb.Set("batteryPercent", s.keyboard.hasBattery ? JsonValue::MakeInt(s.keyboard.batteryPercent) : JsonValue::MakeNull());
+    if (s.keyboard.hasLighting) {
+        kb.Set("effectId", JsonValue::MakeInt(s.keyboard.effectId));
+        kb.Set("effectMode", JsonValue::MakeString(ByKeyboardClient::EffectIdToModeName(s.keyboard.effectId)));
+        kb.Set("brightness", JsonValue::MakeInt(ByKeyboardClient::HwBrightnessToPercent(s.keyboard.brightness)));
+        kb.Set("speed", JsonValue::MakeInt(s.keyboard.speed + 1));
+        kb.Set("colorSlot", JsonValue::MakeInt(s.keyboard.colorSlot));
+        kb.Set("colorHex", JsonValue::MakeString(s.keyboard.activeColorHex));
+    }
+    if (s.keyboard.hasSettings) {
+        kb.Set("sleepMinutes", JsonValue::MakeInt(s.keyboard.sleepMinutes));
+        kb.Set("knobLightingMode", JsonValue::MakeBool(s.keyboard.knobLightingMode));
+        kb.Set("winKeyLocked", JsonValue::MakeBool(s.keyboard.winKeyLocked));
+    }
+    kb.Set("error", s.keyboard.lastError.empty() ? JsonValue::MakeNull() : JsonValue::MakeString(s.keyboard.lastError));
+    root.Set("keyboard", std::move(kb));
 
     JsonValue mb = JsonValue::MakeObject();
     mb.Set("connected", JsonValue::MakeBool(s.motherboardRgb.connected));

@@ -93,10 +93,11 @@ int RunCli(const std::vector<std::wstring>& args) {
             args.size() >= 3 && !args[2].starts_with(L"--") ? ToLowerAscii(WideToUtf8(args[2])) : "dark";
         bool expanded = HasFlag(args, L"--expanded");
         auto name = ToLowerAscii(WideToUtf8(FindFlagValue(args, L"--page")));
-        if ((!name.empty() && name != "mouse" && name != "cooling" && name != "lighting") ||
+        if ((!name.empty() && name != "mouse" && name != "keyboard" && name != "cooling" && name != "lighting") ||
             (theme != "dark" && theme != "light"))
             return 2;
-        const auto page = name == "cooling"    ? panel::Page::Cooling
+        const auto page = name == "keyboard"   ? panel::Page::Keyboard
+                          : name == "cooling"  ? panel::Page::Cooling
                           : name == "lighting" ? panel::Page::Lighting
                                                : panel::Page::Mouse;
         auto dpiArg = FindFlagValue(args, L"--dpi");
@@ -161,6 +162,10 @@ int RunCli(const std::vector<std::wstring>& args) {
         double mouseWarmMs = (nowUs() - t0) / 5000.0;
 
         t0 = nowUs();
+        KeyboardSnapshot kbCold = hub.ReadKeyboardSnapshot(true, false);
+        double kbColdMs = (nowUs() - t0) / 1000.0;
+
+        t0 = nowUs();
         SystemSnapshot mbCold = hub.ReadMotherboardSnapshot(true);
         double mbColdMs = (nowUs() - t0) / 1000.0;
 
@@ -179,18 +184,22 @@ int RunCli(const std::vector<std::wstring>& args) {
             "SysHelpers(100k):     %.4f us/call (admin=%d, sink=%zu)\r\n"
             "MouseColdProbe:       %.2f ms (conn=%d, %s, bat=%d%%, dpi=%d, rate=%dHz, slot1=%d)\r\n"
             "MouseWarmPoll(5x):    %.2f ms/poll (bat=%d%%, dpi=%d, rate=%dHz)\r\n"
+            "KeyboardColdProbe:    %.2f ms (conn=%d, asleep=%d, %s, eff=%d, bri=%d, sleep=%dm)\r\n"
             "MbColdProbe:          %.2f ms (rgb=%d %s, fans=%d, ram=%d)\r\n"
             "MbWarmPoll(5x):       %.2f ms/poll (cpu=%dC, sys=%dC, vrm=%dC, pch=%dC)\r\n"
-            "FullWarmParallel:     %.2f ms (mouse=%d, rgb=%d)\r\n",
+            "FullWarmParallel:     %.2f ms (mouse=%d, rgb=%d, kb=%d)\r\n",
             bootIdUs, bootId.c_str(),
             cachedSysUs, IsAdministrator() ? 1 : 0, (size_t)sink,
             mouseColdMs, mCold.connected ? 1 : 0, mCold.deviceName.c_str(),
             mCold.batteryPercent, mCold.currentDpi, mCold.currentReportRateHz, mCold.hasSlot1Data ? 1 : 0,
             mouseWarmMs, mWarm.batteryPercent, mWarm.currentDpi, mWarm.currentReportRateHz,
+            kbColdMs, kbCold.connected ? 1 : 0, kbCold.asleep ? 1 : 0, kbCold.deviceName.c_str(),
+            kbCold.effectId, kbCold.brightness, kbCold.sleepMinutes,
             mbColdMs, mbCold.motherboardRgb.connected ? 1 : 0, mbCold.motherboardRgb.firmwareVersion.c_str(),
             mbCold.fans.connected ? 1 : 0, mbCold.ramRgb.available ? 1 : 0,
             mbWarmMs, mbWarm.fans.cpuTempC, mbWarm.fans.systemTempC, mbWarm.fans.vrmTempC, mbWarm.fans.pchTempC,
-            fullWarmMs, fullWarm.mouse.connected ? 1 : 0, fullWarm.motherboardRgb.connected ? 1 : 0);
+            fullWarmMs, fullWarm.mouse.connected ? 1 : 0, fullWarm.motherboardRgb.connected ? 1 : 0,
+            fullWarm.keyboard.connected ? 1 : 0);
 
         std::string report(buf);
         // 4. Print verified Ryzen 7 7700 + B650M fan preset duty curves
@@ -345,9 +354,37 @@ int RunCli(const std::vector<std::wstring>& args) {
         bool saveFlash = HasFlag(args, L"--save");
         std::string ignored;
         if (cfg.Save(ignored)) NotifyLightingChanged();
-        LightingApplyResult res = hub.ApplyLighting(LightingRequest::FromConfig(cfg, saveFlash));
+        LightingApplyResult res = hub.ApplyLighting(
+            LightingRequest::FromConfig(cfg, saveFlash, true, true, cfg.syncKbWithMotherboard || !cfg.lightsEnabled));
         PrintStdoutUtf8((res.AllSucceeded() ? "OK: " : "ERR: ") + res.BuildStatusSummary("RGB applied") + "\r\n");
         return res.AllSucceeded() ? 0 : 1;
+    }
+
+    if (cmd == "--kb-rgb" && args.size() >= 2) {
+        AppConfig cfg = AppConfig::Load();
+        std::string mode = WideToUtf8(args[1]);
+        const bool turnOff = (ToLowerAscii(mode) == "off");
+        if (!turnOff && args.size() >= 3 && args[2][0] != L'-') {
+            const auto color = AppConfig::NormalizeHex(WideToUtf8(args[2]), "");
+            if (color.empty()) {
+                PrintStderrUtf8("ERR: expected #RRGGBB\r\n");
+                return 2;
+            }
+            cfg.kbColorHex = color;
+        }
+        cfg.syncKbWithMotherboard = false;
+        cfg.kbEnabled = !turnOff;
+        if (!turnOff) {
+            cfg.lightsEnabled = true;
+            cfg.kbMode = mode;
+            if (args.size() >= 4 && args[3][0] != L'-') cfg.kbBrightness = _wtoi(args[3].c_str());
+            if (args.size() >= 5 && args[4][0] != L'-') cfg.kbSpeed = _wtoi(args[4].c_str());
+        }
+        std::string ignored;
+        if (cfg.Save(ignored)) NotifyLightingChanged();
+        LightingApplyResult res = hub.ApplyLighting(LightingRequest::FromConfig(cfg, false, false, false, true));
+        PrintStdoutUtf8((res.kbOk ? "OK: " : "ERR: ") + res.BuildStatusSummary("Keyboard RGB applied") + "\r\n");
+        return res.kbOk ? 0 : 1;
     }
 
     if (cmd == "--fan-profile" && args.size() >= 2) {
@@ -383,14 +420,15 @@ int RunCli(const std::vector<std::wstring>& args) {
 
     PrintStdoutUtf8(
         "CheCore Native C++20 Control Center CLI:\r\n"
-        "  --probe [--out file.json]                   Probe Mouse HID++, IT5701, IT8689E & DDR5\r\n"
+        "  --probe [--out file.json]                   Probe Mouse HID++, Keyboard HID, IT5701, IT8689E & DDR5\r\n"
         "  --set-dpi <100..25600>                      Set Logitech mouse DPI\r\n"
         "  --set-rate <125|250|500|1000>               Set Logitech mouse polling rate (Hz)\r\n"
-        "  --lights-off | --lights-on                  Master toggle motherboard & RAM lights\r\n"
+        "  --lights-off | --lights-on                  Master toggle motherboard, RAM & keyboard lights\r\n"
         "  --rgb <mode> <#RRGGBB> [bri] [spd] [--save] Set RGB effect\r\n"
+        "  --kb-rgb <mode|Off> [#RRGGBB] [bri] [spd]   Set ilovbee B87 keyboard RGB independently\r\n"
         "  --fan-profile <Bios|Silent|Standard|Turbo|Full>\r\n"
         "  --diag-ram [#RRGGBB] [--out file.json]      Diagnose ENE 6K5830 DDR5 RAM RGB\r\n"
-        "  --render-preview <png> <light|dark> [--page mouse|cooling|lighting] [--color #RRGGBB|off] [--expanded] [--offline] [--dpi "
+        "  --render-preview <png> <light|dark> [--page mouse|keyboard|cooling|lighting] [--color #RRGGBB|off] [--expanded] [--offline] [--dpi "
         "N]\r\n"
         "  --bench-ui | --bench-backend                Run UI / hardware latency & memory benchmarks\r\n");
     return 0;

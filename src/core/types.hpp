@@ -32,6 +32,57 @@ enum class RgbEffectMode : uint8_t {
 // deviceInformation reply can select a product-specific illustration.
 enum class MouseFamily : uint8_t { Unknown = 0, ProXSuperlight };
 enum class ShellFinish : uint8_t { Unknown = 0, Black, White, Magenta, Red };
+enum class KeyboardFamily : uint8_t { Unknown = 0, IlovbeeB87 };
+enum class KeyboardFinish : uint8_t { Unknown = 0, BeeForest };
+
+struct KeyboardIdentity {
+    KeyboardFamily family = KeyboardFamily::Unknown;
+    KeyboardFinish finish = KeyboardFinish::Unknown;
+    uint8_t modelCode[6] = { 0, 0, 0, 0, 0, 0 };
+    std::string firmwareVersion;
+
+    bool operator==(const KeyboardIdentity& o) const {
+        if (family != o.family || finish != o.finish || firmwareVersion != o.firmwareVersion) return false;
+        for (int i = 0; i < 6; ++i)
+            if (modelCode[i] != o.modelCode[i]) return false;
+        return true;
+    }
+};
+
+struct KeyboardSnapshot {
+    bool connected = false;
+    bool receiverPresent = false;
+    bool asleep = false;
+    bool isWired = false;
+    bool isBluetooth = false;
+    std::string deviceName = "未检测到兼容键盘";
+    uint16_t vendorId = 0;
+    uint16_t productId = 0;
+    KeyboardIdentity identity;
+
+    bool hasBattery = false;
+    int batteryPercent = 0;
+    ChargingState chargingState = ChargingState::Unknown;
+    bool IsCharging() const {
+        return chargingState == ChargingState::Recharging || chargingState == ChargingState::AlmostFull ||
+               chargingState == ChargingState::SlowCharging;
+    }
+
+    bool hasLighting = false;
+    int effectId = 1;
+    int brightness = 4;  // hardware 0..4 (0 = off)
+    int speed = 4;       // hardware 0..4
+    int colorSlot = 0;   // 0..6 palette slot, 7 = multicolor
+    std::string activeColorHex = "#DCEEFF";
+
+    bool hasSettings = false;
+    bool winKeyLocked = false;
+    int sleepMinutes = 5;        // 0 = never, 1..20 min
+    bool knobLightingMode = false; // false = media/volume, true = lighting
+    int osMode = 0;              // 0 = Windows, 1 = Android, 2 = Mac
+
+    std::string lastError;
+};
 
 struct MouseIdentity {
     MouseFamily family = MouseFamily::Unknown;
@@ -160,6 +211,7 @@ struct RamRgbSnapshot {
 struct SystemSnapshot {
     bool isAdmin = false;
     MouseSnapshot mouse;
+    KeyboardSnapshot keyboard;
     It5702Info motherboardRgb;
     FanSystemSnapshot fans;
     RamRgbSnapshot ramRgb;
@@ -201,6 +253,13 @@ struct AppConfig {
     int ramBrightness = 85;
     int ramSpeed = 3;
 
+    bool syncKbWithMotherboard = true;
+    bool kbEnabled = true;
+    std::string kbMode = "Static";
+    std::string kbColorHex = "#DCEEFF";
+    int kbBrightness = 100;
+    int kbSpeed = 4;
+
     std::string fanProfile = "Bios";
     FanChannelConfig customChannels[6];
 
@@ -230,8 +289,18 @@ struct LightingRequest {
     std::string ramColorHex = "#FFFFFF";
     int ramBrightness = 85;
     int ramSpeed = 3;
+    bool syncKbWithMotherboard = true;
+    bool kbEnabled = true;
+    std::string kbMode = "Static";
+    std::string kbColorHex = "#DCEEFF";
+    int kbBrightness = 100;
+    int kbSpeed = 4;
+    bool touchMb = true;
+    bool touchRam = true;
+    bool touchKb = true;
 
-    static LightingRequest FromConfig(const AppConfig& cfg, bool saveFlash) {
+    static LightingRequest FromConfig(const AppConfig& cfg, bool saveFlash, bool mb = true, bool ram = true,
+                                      bool kb = true) {
         LightingRequest r;
         r.lightsEnabled = cfg.lightsEnabled;
         r.syncRamWithMotherboard = cfg.syncRamWithMotherboard;
@@ -245,28 +314,49 @@ struct LightingRequest {
         r.ramColorHex = cfg.ramColorHex;
         r.ramBrightness = cfg.ramBrightness;
         r.ramSpeed = cfg.ramSpeed;
+        r.syncKbWithMotherboard = cfg.syncKbWithMotherboard;
+        r.kbEnabled = cfg.kbEnabled;
+        r.kbMode = cfg.kbMode;
+        r.kbColorHex = cfg.kbColorHex;
+        r.kbBrightness = cfg.kbBrightness;
+        r.kbSpeed = cfg.kbSpeed;
+        r.touchMb = mb;
+        r.touchRam = ram;
+        r.touchKb = kb;
         return r;
     }
 };
 
 struct LightingApplyResult {
+    bool mbAttempted = false;
     bool mbOk = false;
     bool mbFlashSaved = false;
     std::string mbError;
     bool ramAttempted = false;
     bool ramOk = false;
     std::string ramError;
+    bool kbAttempted = false;
+    bool kbOk = false;
+    std::string kbError;
 
-    bool AllSucceeded() const { return mbOk && (!ramAttempted || ramOk); }
+    bool AllSucceeded() const {
+        return (!mbAttempted || mbOk) && (!ramAttempted || ramOk) && (!kbAttempted || kbOk);
+    }
 
     std::string BuildStatusSummary(const std::string& okLabel) const {
+        if (!mbAttempted && !ramAttempted && kbAttempted)
+            return kbOk ? okLabel : (kbError.empty() ? std::string("键盘灯光失败") : kbError);
+        if (!mbAttempted && ramAttempted && !kbAttempted)
+            return ramOk ? okLabel : (ramError.empty() ? std::string("内存灯光失败") : ramError);
         if (AllSucceeded()) {
-            if (!ramAttempted) return okLabel + "（仅主板）";
+            if (mbAttempted && !ramAttempted && !kbAttempted) return okLabel + "（仅主板）";
             return mbFlashSaved ? "已写入主板闪存 ✓" : okLabel;
         }
-        if (mbOk && ramAttempted && !ramOk)
+        if ((!mbAttempted || mbOk) && (!ramAttempted || ramOk) && kbAttempted && !kbOk)
+            return okLabel + " · 键盘: " + (kbError.empty() ? std::string("休眠或离线") : kbError);
+        if (mbAttempted && mbOk && ramAttempted && !ramOk)
             return "主板已应用 · " + (ramError.empty() ? std::string("内存失败") : ramError);
-        if (!mbOk && ramAttempted && ramOk)
+        if (mbAttempted && !mbOk && ramAttempted && ramOk)
             return "内存已应用 · 主板: " + (mbError.empty() ? std::string("失败") : mbError);
         return (mbError.empty() ? std::string("主板失败") : mbError) +
                (ramAttempted && !ramError.empty() ? (" / " + ramError) : std::string());
@@ -336,14 +426,40 @@ struct SharedSnapshotShm {
     SharedFanRow fans[6];
     char ramSummary[96];
     char mbChipName[48];
+
+    // Keyboard (CHC2)
+    uint8_t kbConnected;
+    uint8_t kbReceiverPresent;
+    uint8_t kbAsleep;
+    uint8_t kbIsWired;
+    uint8_t kbIsBluetooth;
+    uint8_t kbHasBattery;
+    uint8_t kbHasLighting;
+    uint8_t kbHasSettings;
+    uint8_t kbFamily;
+    uint8_t kbFinish;
+    uint8_t kbWinKeyLocked;
+    uint8_t kbKnobLightingMode;
+    int32_t kbBatteryPct;
+    int32_t kbChargingState;
+    int32_t kbEffectId;
+    int32_t kbBrightness;
+    int32_t kbSpeed;
+    int32_t kbColorSlot;
+    int32_t kbSleepMinutes;
+    int32_t kbOsMode;
+    char kbName[64];
+    char kbColorHex[12];
+    char kbFwVer[16];
 };
 #pragma pack(pop)
-static_assert(sizeof(SharedSnapshotShm) == 488);
+static_assert(sizeof(SharedSnapshotShm) == 624);
 static_assert(offsetof(SharedSnapshotShm, mouseSlot1Dpis) == 68);
 static_assert(offsetof(SharedSnapshotShm, isAdmin) == 176);
+static_assert(offsetof(SharedSnapshotShm, kbConnected) == 488);
 
 constexpr uint32_t kShmMagic = 0x43484331u;
-constexpr uint32_t kShmVersion = 1u;
+constexpr uint32_t kShmVersion = 2u;
 constexpr wchar_t kShmName[] = L"Local\\CheCore_Snapshot_Shm";
 constexpr wchar_t kSingleInstanceMutex[] = L"Local\\CheCore_SingleInstance_Mutex";
 constexpr wchar_t kShowFlyoutEvent[] = L"Local\\CheCore_ShowFlyout_Event";

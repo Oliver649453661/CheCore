@@ -133,6 +133,10 @@ std::vector<HidDeviceInfo> EnumerateByVid(uint16_t vid) {
     return EnumerateInternal(vid, false);
 }
 
+std::vector<HidDeviceInfo> EnumerateByVidOverlapped(uint16_t vid) {
+    return EnumerateInternal(vid, true);
+}
+
 std::vector<HidDeviceInfo> EnumerateLogitechHidppLongDevices() {
     auto all = EnumerateInternal(kLogitechVid, true);
     std::vector<HidDeviceInfo> out;
@@ -141,6 +145,11 @@ std::vector<HidDeviceInfo> EnumerateLogitechHidppLongDevices() {
             out.push_back(std::move(d));
     }
     return out;
+}
+
+bool FlushQueue(HANDLE h) {
+    if (!h || h == INVALID_HANDLE_VALUE) return false;
+    return HidD_FlushQueue(h) != FALSE;
 }
 
 bool SetFeature(HANDLE h, const uint8_t* buf, size_t len) {

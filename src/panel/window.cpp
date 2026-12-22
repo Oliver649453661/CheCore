@@ -195,7 +195,8 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             if (GetCapture() == _hwnd) ReleaseCapture();
             if (slider == CID_DPI_SLIDER)
                 RepaintViewport(137, kPresetY + 38 + (_dpiFineTuneOpen ? kFineH : 0));
-            else if (slider == CID_LIGHT_BRI_SLIDER || slider == CID_RAM_BRI_SLIDER)
+            else if (slider == CID_LIGHT_BRI_SLIDER || slider == CID_RAM_BRI_SLIDER ||
+                     slider == CID_KB_BRI_SLIDER || slider == CID_LIGHT_KB_BRI_SLIDER)
                 RequestPaint();
             else if (slider >= CID_FAN_CURVE_START_PCT && slider <= CID_FAN_CURVE_FULL_TEMP)
                 RepaintViewport(FanDrawerY() + 38, FanDrawerY() + 164);
@@ -259,7 +260,10 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (wp == kTimerMousePoll) {
-            _mouseRefreshPending = true;
+            if (_page == Page::Keyboard)
+                _kbRefreshPending = true;
+            else
+                _mouseRefreshPending = true;
             SetEvent(_mouseQSignal.Get());
             return 0;
         }

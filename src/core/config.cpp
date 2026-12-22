@@ -98,6 +98,11 @@ void AppConfig::Normalize() {
     ramBrightness = ClampInt(ramBrightness, 0, 100);
     ramSpeed = ClampInt(ramSpeed, 1, 5);
 
+    if (kbMode.empty()) kbMode = "Static";
+    kbColorHex = NormalizeHex(kbColorHex, "#DCEEFF");
+    kbBrightness = ClampInt(kbBrightness, 0, 100);
+    kbSpeed = ClampInt(kbSpeed, 1, 5);
+
     std::string canonical;
     fanProfile = TryParseFanProfile(fanProfile, canonical) ? canonical : "Bios";
 
@@ -159,6 +164,13 @@ AppConfig AppConfig::Load() {
             if (auto* v = root.Find("RamColorHex")) cfg.ramColorHex = v->AsString(cfg.ramColorHex);
             if (auto* v = root.Find("RamBrightness")) cfg.ramBrightness = v->AsInt(cfg.ramBrightness);
             if (auto* v = root.Find("RamSpeed")) cfg.ramSpeed = v->AsInt(cfg.ramSpeed);
+
+            if (auto* v = root.Find("SyncKbWithMotherboard")) cfg.syncKbWithMotherboard = v->AsBool(cfg.syncKbWithMotherboard);
+            if (auto* v = root.Find("KbEnabled")) cfg.kbEnabled = v->AsBool(cfg.kbEnabled);
+            if (auto* v = root.Find("KbMode")) cfg.kbMode = v->AsString(cfg.kbMode);
+            if (auto* v = root.Find("KbColorHex")) cfg.kbColorHex = v->AsString(cfg.kbColorHex);
+            if (auto* v = root.Find("KbBrightness")) cfg.kbBrightness = v->AsInt(cfg.kbBrightness);
+            if (auto* v = root.Find("KbSpeed")) cfg.kbSpeed = v->AsInt(cfg.kbSpeed);
 
             if (auto* v = root.Find("FanProfile")) cfg.fanProfile = v->AsString(cfg.fanProfile);
             if (auto* v = root.Find("CustomChannels"); v && v->type == JsonValue::Type::Array) {
@@ -225,6 +237,13 @@ bool AppConfig::Save(std::string& err) {
     root.Set("RamColorHex", JsonValue::MakeString(ramColorHex));
     root.Set("RamBrightness", JsonValue::MakeInt(ramBrightness));
     root.Set("RamSpeed", JsonValue::MakeInt(ramSpeed));
+
+    root.Set("SyncKbWithMotherboard", JsonValue::MakeBool(syncKbWithMotherboard));
+    root.Set("KbEnabled", JsonValue::MakeBool(kbEnabled));
+    root.Set("KbMode", JsonValue::MakeString(kbMode));
+    root.Set("KbColorHex", JsonValue::MakeString(kbColorHex));
+    root.Set("KbBrightness", JsonValue::MakeInt(kbBrightness));
+    root.Set("KbSpeed", JsonValue::MakeInt(kbSpeed));
 
     root.Set("FanProfile", JsonValue::MakeString(fanProfile));
     JsonValue chs = JsonValue::MakeArray();

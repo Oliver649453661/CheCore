@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hardware/acpi_wmi.hpp"
+#include "hardware/by_keyboard.hpp"
 #include "hardware/fan_controller.hpp"
 #include "hardware/hidpp_mouse.hpp"
 #include "hardware/it5702_rgb.hpp"
@@ -16,12 +17,14 @@ public:
     HardwareHub() : _fans(_wmi), _ramRgb(_wmi) {}
 
     HidppClient& Mouse() { return _mouse; }
+    ByKeyboardClient& Keyboard() { return _keyboard; }
     AcpiWmiBridge& Wmi() { return _wmi; }
     It5702RgbController& MotherboardRgb() { return _mbRgb; }
     SuperIoFanController& Fans() { return _fans; }
     RamRgbController& RamRgb() { return _ramRgb; }
 
     MouseSnapshot ReadMouseSnapshot(bool forceRescan = false);
+    KeyboardSnapshot ReadKeyboardSnapshot(bool forceRescan = false, bool respectUserIdle = false);
     SystemSnapshot ReadMotherboardSnapshot(bool forceRescan = false);
     SystemSnapshot ReadFullSnapshot(bool forceRescan = false);
 
@@ -30,6 +33,7 @@ public:
     bool SetMouseOnboardMode(bool onboard, std::string& err);
     bool WriteMouseOnboardSlot1(const int dpiPresets[5], int defaultIndex, int reportRateHz, std::string& err);
 
+    bool SetKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, std::string& err);
     LightingApplyResult ApplyLighting(const LightingRequest& req);
     bool ApplyFanProfile(const std::string& profileName, const FanChannelConfig customChannels[6], std::string& err);
     bool SetSingleFanManual(int channelIndex, int percent, std::string& err);
@@ -41,6 +45,7 @@ public:
 
 private:
     HidppClient _mouse;
+    ByKeyboardClient _keyboard;
     AcpiWmiBridge _wmi;
     It5702RgbController _mbRgb;
     SuperIoFanController _fans;

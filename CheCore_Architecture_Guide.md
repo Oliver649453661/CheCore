@@ -1,6 +1,6 @@
 # CheCore 原生架构与维护指南
 
-CheCore 是一个 C++20 单文件 Windows 程序。默认入口运行托盘，用户打开界面时启动同一文件的 `--panel` 进程。鼠标、温度、灯光均可独立缺失。真实面板不会使用示例数值填补缺失的读数。
+CheCore 是一个 C++20 单文件 Windows 程序。默认入口运行托盘，用户打开界面时启动同一文件的 `--panel` 进程。鼠标、键盘、温度、灯光均可独立缺失。真实面板不会使用示例数值填补缺失的读数。
 
 ## 进程与状态
 
@@ -20,7 +20,7 @@ CheCore 是一个 C++20 单文件 Windows 程序。默认入口运行托盘，�
 
 ### 共享快照与配置
 
-- `src/core/types.hpp` 定义固定大小的 `SharedSnapshotShm`，映射名为 `Local\CheCore_Snapshot_Shm`。当前 Magic 为 `0x43484331`、版本为 1。变更结构布局时需要处理旧版本共存。
+- `src/core/types.hpp` 定义固定大小的 `SharedSnapshotShm`，映射名为 `Local\CheCore_Snapshot_Shm`。当前 Magic 为 `0x43484331`、版本为 2（624 字节，尾部追加键盘快照字段）。变更结构布局时递增版本号以隔离旧版本实例。
 - `src/core/snapshot.cpp` 用命名互斥锁串行化写者，写前后更新 `seq`。读者先尝试复制偶数且前后一致的快照，竞争时短暂等待写锁。禁止在写锁内访问硬件或磁盘。鼠标设置成功后可只更新已确认的 DPI 或回报率。
 - `config.json` 由 `AppConfig` 加载和归一化。保存使用配置锁、同目录临时文件、完整长度检查与原子替换。损坏内容会留副本。`bios_baseline.json` 是本次启动的寄存器基线，不能把另一台机器或另一次启动的文件作为当前基线。
 - 配置变化和单纯的遥测变化使用不同的托盘通知。只有配置变化需要重新读取 JSON。保留磁盘原子性并不能解决多个独立配置编辑器的逻辑冲突，避免同时从多个入口调整设置。
@@ -38,7 +38,8 @@ CheCore 是一个 C++20 单文件 Windows 程序。默认入口运行托盘，�
 
 - `src/hardware/platform_info.cpp` 仅在面板初始化和显式探测时通过 [GetSystemFirmwareTable](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemfirmwaretable) 读取 SMBIOS。按 [DMTF SMBIOS 规范](https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.8.0.pdf) 解析类型 2、4、17。只保留用于显示的主板标识、CPU 简称、内存条数、容量和厂商信息。混插或容量未知时省略不确定的字段。
 - `src/hardware/hidpp_mouse.cpp` 仅在候选接口上查询 [HID++ 0x0003 设备信息](https://openlogi.org/hidpp/features/x0003-device-information)。首次连接或重探时检查无线 `4093` 与有线 `C094`，版本 2 起读取扩展编号。初代 GPX 的 0、1、2、3 分别映射黑、白、洋红、红，其他编号回退到轮廓。`C547` 只代表接收器。映射结果随连接缓存，断开时失效。单机 ID 和序列号不进入日志、配置或共享快照。
-- `src/core/snapshot.cpp` 利用原有对齐空隙中的两个字节传递鼠标系列和扩展编号。结构仍为 488 字节，旧快照的零值按未知系列处理。读取外观信息不决定硬件访问权限或总线参数。
+- `src/hardware/by_keyboard.cpp` 通过 `0x05` 只读身份查询确认 `3554:FA09` 后端为 `03-00-00-00-01-54`（`ilovbee B87`），未通过校验或休眠未知时退回轮廓且禁止写入。
+- `src/core/snapshot.cpp` 在共享内存中传递鼠标系列、扩展编号与键盘状态。旧版本映射因版本号不同自动隔离，不互相踩写。读取外观信息不决定硬件访问权限或总线参数。
 - 灯光页的插槽布局为示意。主板灯和内存灯分别计算开关、同步与独立色值，循环和波浪效果使用渐变示意。温度和 RPM 来自硬件快照，真实面板不会回填示例值。
 
 ## 源码导航
@@ -77,7 +78,8 @@ CheCore 是一个 C++20 单文件 Windows 程序。默认入口运行托盘，�
 ## 硬件边界
 
 - **鼠标**　`src/hardware/native_hid.cpp` 负责设备枚举和可取消的重叠 I/O。`src/hardware/hidpp_mouse.cpp` 使用 `Local\CheCore_Mouse_Hid_Mutex` 保护整个事务，超时即返回。已验证的 `046D:C547` 无线接收器可以连续请求电量、DPI、回报率和板载模式。按设备、功能与请求标识匹配响应，缺失或异常时回退到逐项读取。冷探测时主槽位复查与其他槽位的 Ping 共用 880 ms 预算，完整枚举与系统调度另计。写命令始终串行。板载 S1 仅支持格式 `0x04` 和 255/256 字节扇区，校验原始 CRC16-CCITT，写后逐字节回读。
-- **主板灯**　`src/hardware/it5702_rgb.cpp` 使用 64 字节 HID Feature Report，先验证固件签名，分区写入后再应用。显式保存才会发出 `0x5E`。`src/hardware/hardware_hub.cpp` 允许 USB 灯控与内存灯总线并行，创建的线程必须先结束才能回收任务对象。
+- **键盘**　`src/hardware/by_keyboard.cpp` 使用 `Local\CheCore_Keyboard_Hid_Mutex` 串行保护整次事务。2.4G 模式访问 `3554:FA09` 的 `FF02:0002`（20 字节 Report `0x13`，末字节为前 19 字节累加和），有线模式访问 `258A:0199` 的 520 字节 Feature Report `0x06`。严禁跨传输写入配置块：每次写 `0x04`/`0x09` 均强制先回读实时块，校验末尾 `5A A5` 签名与第 14 字节链路标志（无线 `0x01` / 有线 `0x00`），仅修改目标字段且逐包核对 ACK；内容与硬件一致时跳过非易失写入。后台轮询在用户无键鼠输入 ≥ 25 秒时自动退让，不重置无线休眠计时器。
+- **主板灯**　`src/hardware/it5702_rgb.cpp` 使用 64 字节 HID Feature Report，先验证固件签名，分区写入后再应用。显式保存才会发出 `0x5E`。`src/hardware/hardware_hub.cpp` 按需定向路由主板、内存与键盘三条总线并允许并行执行，创建的线程必须先结束才能回收任务对象。
 - **主板接口**　`src/hardware/acpi_wmi.cpp` 动态加载 COM/WMI 并访问 `root\wmi` 下的 `GSA1_ACPIMethod`。ISA 和 SMBus 锁获取失败时停止操作。启动标识每次都查询内核，仅在启动时间和时区偏移一致时复用格式化结果。
 - **风扇**　`src/hardware/fan_controller.cpp` 管理 IT8689E。保留 Bank 2 的硬件平滑设置，清除 `sg+4` 的 bit 7 并回读。CPU、CPU OPT 和 Pump 不允许定速，曲线下限 25%，满速温度上限 80°C。没有可信基线时禁用 BIOS 恢复。存在定速通道时，正常退出会尝试恢复硬件温控。强制杀进程或断电不能保证执行该流程。
 - **内存灯**　`src/hardware/ram_rgb.cpp` 识别 ENE 6K5830，仅写允许的寄存器。禁止写入 SPD 地址 `0x50–0x57` 与 PMIC 地址 `0x48–0x4F`。SMBWrite 返回 1 才表示成功。
@@ -91,7 +93,7 @@ CheCore 是一个 C++20 单文件 Windows 程序。默认入口运行托盘，�
 .\scripts\benchmark.ps1 -Baseline 'D:\path\to\previous\CheCore.exe' -Rounds 9
 ```
 
-构建脚本递归收集源文件。目标文件、测试程序、检查图和链接备份均位于 `.build_obj`，`dist` 只接收最终的 `CheCore.exe`。`check.ps1` 使用独立的测试入口，覆盖 96、120、144、168、192、240 DPI，深浅主题、三个页面和四组状态，共 144 组布局。对照整帧、移动分块边界和往返滚动，另检查输入、权限、关键通道、鼠标操作顺序、共享快照、托盘像素与真实隐藏窗口的动画和休眠。另用合成记录检查 SMBIOS 边界、HID++ 型号、配色回退和重连后的快照传递。灯色测试覆盖深浅模式的 2,662 组 RGB 取样、局部重绘与整帧一致性、低电量、独立内存和 CLI 刷新。不会执行实际刷写。
+构建脚本递归收集源文件。目标文件、测试程序、检查图和链接备份均位于 `.build_obj`，`dist` 只接收最终的 `CheCore.exe`。`check.ps1` 使用独立的测试入口，覆盖 96、120、144、168、192、240 DPI，深浅主题、四个页面和四组状态，共 192 组布局。对照整帧、移动分块边界和往返滚动，另检查输入、权限、关键通道、鼠标操作顺序、BY 键盘帧与跨传输写保护、共享快照、托盘像素与真实隐藏窗口的动画和休眠。另用合成记录检查 SMBIOS 边界、HID++ 型号、配色回退和重连后的快照传递。灯色测试覆盖深浅模式的 2,662 组 RGB 取样、局部重绘与整帧一致性、低电量、独立内存、独立键盘和 CLI 刷新。不会执行实际刷写。
 
 基准脚本把两个 EXE 放入独立目录，每轮交换顺序。`-Backend` 另外访问实机。鼠标未连接时保留原始日志，不将读数缺失当作较低延迟。基准不比较旧版本被编译器消除的状态比较循环。不要将 `dist`、`runtime`、本地日志、探测记录、配置或基线提交到 Git。
 

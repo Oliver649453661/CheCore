@@ -114,9 +114,11 @@ public:
     bool ReadCopy(SharedSnapshotShm& out) const;
     void WriteMouse(const MouseSnapshot& m);
     void WriteMouseSetting(int dpi, int hz);
+    void WriteKeyboard(const KeyboardSnapshot& kb);
     void WriteMotherboard(const SystemSnapshot& s, bool fanManualOverride);
     bool ReadIntoSnapshot(SystemSnapshot& s) const;
     static void DecodeMouse(const SharedSnapshotShm& src, MouseSnapshot& mouse);
+    static void DecodeKeyboard(const SharedSnapshotShm& src, KeyboardSnapshot& kb);
 
 private:
     UniqueHandle _mapping;

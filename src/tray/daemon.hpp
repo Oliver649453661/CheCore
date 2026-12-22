@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/types.hpp"
+#include "hardware/by_keyboard.hpp"
 #include "hardware/hidpp_mouse.hpp"
 #include "core/util.hpp"
 #include <windows.h>
@@ -25,10 +26,13 @@ private:
     bool _applySavedOnBoot = false;
     AppConfig _config;
     HidppClient _mouse;
+    ByKeyboardClient _keyboard;
     SnapshotShmClient _shm;
     MouseSnapshot _lastMouse;
+    KeyboardSnapshot _lastKeyboard;
     bool _lightTaskbar = false;
     bool _lowBatteryNotified = false;
+    bool _kbLowBatteryNotified = false;
     bool _isAdmin = false;
 
     HWND _hwnd = nullptr;
@@ -50,6 +54,7 @@ private:
     UniqueHandle _mouseWorkerThread;
     std::mutex _latestMouseLock;
     MouseSnapshot _pendingMouseSnap;
+    KeyboardSnapshot _pendingKbSnap;
 
     static LRESULT CALLBACK WndProcThunk(HWND hw, UINT msg, WPARAM wp, LPARAM lp);
     static DWORD WINAPI MouseWorkerThunk(LPVOID param);

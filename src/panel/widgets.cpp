@@ -87,7 +87,9 @@ void D2dPanelApp::Painter::Switch(ControlId id, ToggleAnim& anim, float l, float
     anim.Step(on, enabled && app._pressedId == id, dt, animate && enabled, moving, app._paintSeq);
     if (moving) InMotion(l - 2, t - 2, 40, 24);
     const float f = ClampF(anim.pos.x, 0, 1);
-    const auto& signal = id == CID_RAM_ENABLE_TOGGLE ? p.memory : p.main;
+    const auto& signal = id == CID_RAM_ENABLE_TOGGLE ? p.memory
+                         : (id == CID_KB_ENABLE_TOGGLE || id == CID_LIGHT_KB_ENABLE_TOGGLE) ? p.keyboard
+                                                                                            : p.main;
     Box(l, t, 36, 20, 10, p.rail);
     if (f > 0) Box(l, t, 36, 20, 10, Alpha(signal.fill, unsigned((enabled ? 255 : 90) * f)));
     if (enabled && app._hoverId == id) Box(l, t, 36, 20, 10, p.hover, p.outline);
@@ -142,7 +144,10 @@ void D2dPanelApp::Painter::Slider(ControlId id, float l, float t, float w, float
     const bool hot = enabled && (app._hoverId == id || app._draggingSlider == id);
     const float lens = app._sliderAnimId == id ? ClampF(app._sliderLensSpring.x, 0, 1) : 0;
     const float radius = 7.2f + (hot ? 0.7f : 0) + lens;
-    const auto& signal = id == CID_RAM_BRI_SLIDER ? p.memory : p.main;
+    const auto& signal = id == CID_RAM_BRI_SLIDER ? p.memory
+                         : (id == CID_KB_BRI_SLIDER || id == CID_KB_SPD_SLIDER || id == CID_LIGHT_KB_BRI_SLIDER)
+                               ? p.keyboard
+                               : p.main;
     Box(left - 1, t + 10, right - left + 2, 4, 2, p.rail);
     Box(left - 1, t + 10, thumb - left + 1, 4, 2, enabled ? signal.fill : p.disabled);
     if (hot || lens > 0.05f) Dot(thumb, t + 12, 11, Alpha(signal.fill, 38));

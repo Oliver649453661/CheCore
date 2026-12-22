@@ -98,6 +98,15 @@ Lights Lights::FromConfig(const AppConfig& config) {
             lights.ramSpectrum = multi(config.ramMode);
         }
     }
+    if (config.kbEnabled) {
+        if (config.syncKbWithMotherboard) {
+            lights.keyboard = lights.board;
+            lights.keyboardSpectrum = lights.boardSpectrum;
+        } else if (config.kbBrightness > 0 && _stricmp(config.kbMode.c_str(), "Off") != 0) {
+            lights.keyboard = FromHex(config.kbColorHex);
+            lights.keyboardSpectrum = multi(config.kbMode);
+        }
+    }
     return lights;
 }
 
@@ -113,6 +122,7 @@ Palette MakePalette(Lights lights, bool dark) {
     const Color light = lights.Primary();
     p.main = MakeSignal(light, dark);
     p.memory = lights.ram && lights.ram != light ? MakeSignal(lights.ram, dark) : p.main;
+    p.keyboard = lights.keyboard && lights.keyboard != light ? MakeSignal(lights.keyboard, dark) : p.main;
     const Color tone = p.main.fill;
     p.accent = Fit(light ? light : tone, dark, dark ? .465 : .113);
     p.onAccent = dark ? 0xFF111419 : kWhite;

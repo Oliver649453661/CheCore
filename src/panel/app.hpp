@@ -56,6 +56,7 @@ private:
     enum ControlId : int {
         CID_NONE = 0,
         CID_PAGE_MOUSE,
+        CID_PAGE_KEYBOARD,
         CID_PAGE_COOLING,
         CID_PAGE_LIGHTING,
         CID_STATUS,
@@ -91,6 +92,42 @@ private:
         CID_RAM_SWATCH_5,
         CID_RAM_SWATCH_6,
         CID_RAM_SWATCH_7,
+        CID_LIGHT_KB_SYNC_BTN,
+        CID_LIGHT_KB_ENABLE_TOGGLE,
+        CID_LIGHT_KB_SWATCH_0,
+        CID_LIGHT_KB_SWATCH_1,
+        CID_LIGHT_KB_SWATCH_2,
+        CID_LIGHT_KB_SWATCH_3,
+        CID_LIGHT_KB_SWATCH_4,
+        CID_LIGHT_KB_SWATCH_5,
+        CID_LIGHT_KB_SWATCH_6,
+        CID_LIGHT_KB_SWATCH_7,
+        CID_LIGHT_KB_BRI_SLIDER,
+        CID_KB_SYNC_BTN,
+        CID_KB_ENABLE_TOGGLE,
+        CID_KB_MODE_0,
+        CID_KB_MODE_1,
+        CID_KB_MODE_2,
+        CID_KB_MODE_3,
+        CID_KB_MODE_4,
+        CID_KB_SWATCH_0,
+        CID_KB_SWATCH_1,
+        CID_KB_SWATCH_2,
+        CID_KB_SWATCH_3,
+        CID_KB_SWATCH_4,
+        CID_KB_SWATCH_5,
+        CID_KB_SWATCH_6,
+        CID_KB_SWATCH_7,
+        CID_KB_BRI_SLIDER,
+        CID_KB_SPD_SLIDER,
+        CID_KB_SLEEP_0,
+        CID_KB_SLEEP_1,
+        CID_KB_SLEEP_2,
+        CID_KB_SLEEP_3,
+        CID_KB_SLEEP_4,
+        CID_KB_KNOB_MEDIA,
+        CID_KB_KNOB_LIGHT,
+        CID_KB_WINLOCK_TOGGLE,
         CID_ADMIN_ELEVATE,
         CID_FAN_ALL_TOGGLE,
         CID_FAN_PROFILE_0,
@@ -203,7 +240,7 @@ private:
     panel::Layout _layout{};
     ControlId _keyFocus = CID_NONE;
     bool _confirmLightVisible = false;
-    bool _refreshMouse = false, _refreshBoard = false;
+    bool _refreshMouse = false, _refreshKeyboard = false, _refreshBoard = false;
     bool _replaceInput = false;
     int _wheelRemainder = 0;
 
@@ -235,6 +272,8 @@ private:
     int _liveBri = 85;
     int _liveRamBri = 85;
     int _liveSpd = 4;
+    int _liveKbBri = 100;
+    int _liveKbSpd = 4;
     int _liveFanManual = 50;
     int _liveCurveStartPct = 30;
     int _liveCurveStartTemp = 25;
@@ -273,8 +312,9 @@ private:
     RECT _selectionArea{};
     bool _paintQueued = false;
     SegmentSelection _pageIndicator, _lightModeLens, _fanProfileLens, _reportRateLens, _mouseModeLens,
-        _dpiPresetLens;
-    ToggleAnim _lightToggleAnim, _ramToggleAnim, _autoStartToggleAnim;
+        _dpiPresetLens, _kbModeLens, _kbSleepLens, _kbKnobLens;
+    ToggleAnim _lightToggleAnim, _ramToggleAnim, _kbToggleAnim, _lightKbToggleAnim, _kbWinLockAnim,
+        _autoStartToggleAnim;
     ControlId _sliderAnimId = CID_NONE;
     Spring _sliderLensSpring;
 
@@ -383,6 +423,9 @@ private:
     std::atomic<bool> _mouseRefreshPending{false};
     std::atomic<bool> _mouseForceRescan{false};
     std::atomic<uint64_t> _mouseWriteGen{0};
+    std::atomic<bool> _kbRefreshPending{false};
+    std::atomic<bool> _kbForceRescan{false};
+    std::atomic<uint64_t> _kbWriteGen{0};
     UniqueHandle _mouseWorker;
 
     static DWORD WINAPI MbWorkerThunk(LPVOID param);
@@ -415,7 +458,7 @@ private:
     void PostUi(std::function<void()> fn);
     void DrainUiCallbacks();
     void PopulateSample(bool offline = false);
-    void RefreshFinished(bool mouse);
+    void RefreshFinished(int group); // 0=board, 1=mouse, 2=keyboard
     void SetStatus(const std::string& utf8Msg, int tone);
     void NotifyDaemonSync(bool configChanged = false);
     void ReloadLighting();
@@ -460,7 +503,9 @@ private:
     // Hardware dispatches
     void QueueConfigSave();
     void SendLighting(const LightingRequest& request, const std::string& label, uint64_t gen);
-    void DispatchLighting(bool saveFlash, const std::string& okLabel);
+    void DispatchLighting(bool saveFlash, const std::string& okLabel, bool touchMb = true, bool touchRam = true,
+                          bool touchKb = true);
+    void ApplyKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, const std::string& label);
     void DispatchFanProfile(const std::string& profId, const std::string& label);
     void QueueFanChange(const std::string& profile, const std::string& label,
                         std::optional<FanChannelConfig> channel);

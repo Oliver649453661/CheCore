@@ -95,11 +95,26 @@ static std::wstring MouseSummary(const MouseSnapshot& m) {
     return summary;
 }
 
+static std::wstring KeyboardSummary(const KeyboardSnapshot& kb) {
+    if (!kb.connected && !kb.asleep) return {};
+    std::wstring summary = Utf8ToWide(kb.deviceName);
+    if (kb.connected && kb.hasBattery) {
+        summary += L"  " + std::to_wstring(kb.batteryPercent) + L"%";
+        if (kb.IsCharging()) summary += L" 充电中";
+    } else if (kb.connected) {
+        summary += kb.isWired ? L" · USB" : kb.isBluetooth ? L" · 蓝牙" : L" · 2.4G";
+    } else {
+        summary += L" · 休眠";
+    }
+    return summary;
+}
+
 void TrayDaemon::UpdateTrayIconAndTip(bool checkLowBattery) {
     SharedSnapshotShm snap = {};
     bool hasShm = _shm.ReadCopy(snap);
 
     std::wstring line1 = MouseSummary(_lastMouse);
+    std::wstring kbLine = KeyboardSummary(_lastKeyboard);
     std::wstring line2;
     if (hasShm && snap.fansConnected) {
         wchar_t b2[64];
@@ -109,22 +124,39 @@ void TrayDaemon::UpdateTrayIconAndTip(bool checkLowBattery) {
         line2 = _config.lightsEnabled ? L"灯光开" : L"灯光关";
     }
 
-    std::wstring tip = line1 + L"\n" + line2;
+    std::wstring tip = kbLine.empty() ? (line1 + L"\n" + line2) : (line1 + L"\n" + kbLine + L" · " + line2);
 
     // Dirty-check icon signature to avoid redundant SDF rasterization, GDI icon allocs & Explorer RPCs
     const auto lights = theme::Lights::FromConfig(_config);
     const uint64_t iconSig = BatteryIconKey(_lastMouse, _config.lowBatteryThreshold, _lightTaskbar, lights);
 
     bool triggerLowWarn = false;
+    std::wstring lowDeviceName;
+    int lowPct = 0;
     if (checkLowBattery && _lastMouse.connected && _lastMouse.hasBattery) {
         bool discharging = (_lastMouse.chargingState == ChargingState::Discharging);
         if (discharging && _lastMouse.batteryPercent <= _config.lowBatteryThreshold) {
             if (!_lowBatteryNotified) {
                 _lowBatteryNotified = true;
                 triggerLowWarn = true;
+                lowDeviceName = Utf8ToWide(_lastMouse.deviceName);
+                lowPct = _lastMouse.batteryPercent;
             }
         } else if (_lastMouse.batteryPercent > _config.lowBatteryThreshold + 5) {
             _lowBatteryNotified = false;
+        }
+    }
+    if (!triggerLowWarn && checkLowBattery && _lastKeyboard.connected && _lastKeyboard.hasBattery) {
+        bool discharging = (_lastKeyboard.chargingState == ChargingState::Discharging);
+        if (discharging && _lastKeyboard.batteryPercent <= _config.lowBatteryThreshold) {
+            if (!_kbLowBatteryNotified) {
+                _kbLowBatteryNotified = true;
+                triggerLowWarn = true;
+                lowDeviceName = Utf8ToWide(_lastKeyboard.deviceName);
+                lowPct = _lastKeyboard.batteryPercent;
+            }
+        } else if (_lastKeyboard.batteryPercent > _config.lowBatteryThreshold + 5) {
+            _kbLowBatteryNotified = false;
         }
     }
 
@@ -157,10 +189,9 @@ void TrayDaemon::UpdateTrayIconAndTip(bool checkLowBattery) {
     if (triggerLowWarn) {
         nid.uFlags |= NIF_INFO;
         nid.dwInfoFlags = NIIF_WARNING;
-        wcsncpy(nid.szInfoTitle, L"鼠标低电量提醒", _countof(nid.szInfoTitle) - 1);
+        wcsncpy(nid.szInfoTitle, L"外设低电量提醒", _countof(nid.szInfoTitle) - 1);
         wchar_t msg[128];
-        std::swprintf(msg, 128, L"%.64ls 剩余电量 %d%%，请及时充电。", Utf8ToWide(_lastMouse.deviceName).c_str(),
-                      _lastMouse.batteryPercent);
+        std::swprintf(msg, 128, L"%.64ls 剩余电量 %d%%，请及时充电。", lowDeviceName.c_str(), lowPct);
         wcsncpy(nid.szInfo, msg, _countof(nid.szInfo) - 1);
     }
 
@@ -212,6 +243,8 @@ void TrayDaemon::ShowContextMenu() {
 
     std::wstring hdr = MouseSummary(_lastMouse);
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, hdr.c_str());
+    std::wstring kbHdr = KeyboardSummary(_lastKeyboard);
+    if (!kbHdr.empty()) AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, kbHdr.c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, CMD_OPEN_PANEL, L"打开控制面板");
 
@@ -342,9 +375,12 @@ void TrayDaemon::MouseWorkerLoop() {
         if (doRefresh) {
             MouseSnapshot snap = _mouse.ReadSnapshot(force);
             _shm.WriteMouse(snap);
+            KeyboardSnapshot kb = _keyboard.ReadSnapshot(force, !force);
+            _shm.WriteKeyboard(kb);
             {
                 std::lock_guard<std::mutex> lk(_latestMouseLock);
                 _pendingMouseSnap = std::move(snap);
+                _pendingKbSnap = std::move(kb);
             }
             if (_hwnd) PostMessageW(_hwnd, WM_APP_MOUSE_POLL_DONE, 0, 0);
         }
@@ -383,6 +419,7 @@ LRESULT TrayDaemon::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             {
                 std::lock_guard<std::mutex> lk(_latestMouseLock);
                 _lastMouse = std::move(_pendingMouseSnap);
+                _lastKeyboard = std::move(_pendingKbSnap);
             }
             UpdateTrayIconAndTip(true);
             TrimProcessMemory();
@@ -392,7 +429,10 @@ LRESULT TrayDaemon::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_APP_SYNC_FROM_PANEL: {
             if (!wp) _config = AppConfig::Load();
             SharedSnapshotShm copy{};
-            if (_shm.ReadCopy(copy)) SnapshotShmClient::DecodeMouse(copy, _lastMouse);
+            if (_shm.ReadCopy(copy)) {
+                SnapshotShmClient::DecodeMouse(copy, _lastMouse);
+                SnapshotShmClient::DecodeKeyboard(copy, _lastKeyboard);
+            }
             UpdateTrayIconAndTip(true);
             TrimProcessMemory();
             return 0;

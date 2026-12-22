@@ -72,9 +72,11 @@ struct D2dPanelApp::Painter {
     void Overlays();
     void Hero();
     void MouseArt(float centerX, float centerY);
+    void KeyboardArt(float centerX, float centerY);
     void FanArt(float centerX, float centerY, Color color);
     void LightArt(float centerX, float centerY);
     void MousePage();
+    void KeyboardPage();
     void CoolingPage();
     void FanDrawer(float top);
     void LightingPage();

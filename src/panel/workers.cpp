@@ -33,11 +33,11 @@ void D2dPanelApp::SetStatus(const std::string& utf8Msg, int tone) {
     });
 }
 
-void D2dPanelApp::RefreshFinished(bool mouse) {
-    bool& pending = mouse ? _refreshMouse : _refreshBoard;
+void D2dPanelApp::RefreshFinished(int group) {
+    bool& pending = group == 1 ? _refreshMouse : group == 2 ? _refreshKeyboard : _refreshBoard;
     if (!pending) return;
     pending = false;
-    if (!_refreshMouse && !_refreshBoard) {
+    if (!_refreshMouse && !_refreshKeyboard && !_refreshBoard) {
         _footerStatus = L"检测完成";
         _footerTone = 1;
         RepaintFooter();
@@ -143,12 +143,12 @@ void D2dPanelApp::MbWorkerLoop() {
         } else if (doRefresh) {
             SystemSnapshot mb = _hub.ReadMotherboardSnapshot(force);
             if (_mbWriteGen.load() != genBefore) {
-                if (force) PostUi([this] { RefreshFinished(false); });
+                if (force) PostUi([this] { RefreshFinished(0); });
                 continue;
             }
             _shm.WriteMotherboard(mb, false);
             PostUi([this, mb = std::move(mb), genBefore, force]() mutable {
-                if (force) RefreshFinished(false);
+                if (force) RefreshFinished(0);
                 if (_mbWriteGen.load() != genBefore || MbVisualEquals(_snap, mb)) return;
                 const bool lightsChanged = _snap.isAdmin != mb.isAdmin ||
                                            _snap.motherboardRgb.connected != mb.motherboardRgb.connected ||
@@ -188,8 +188,10 @@ void D2dPanelApp::MouseWorkerLoop() {
     HANDLE waits[2] = {_stopWorkersEvent.Get(), _mouseQSignal.Get()};
     while (true) {
         MouseAction action{};
-        bool refresh = false, force = false;
+        bool refreshMouse = false, forceMouse = false;
+        bool refreshKb = false, forceKb = false;
         uint64_t genBefore = 0;
+        uint64_t kbGenBefore = 0;
         const bool stopping = WaitForSingleObject(_stopWorkersEvent.Get(), 0) == WAIT_OBJECT_0;
         {
             std::lock_guard<std::mutex> lock(_mouseQMutex);
@@ -197,25 +199,29 @@ void D2dPanelApp::MouseWorkerLoop() {
                 action = std::move(_mouseQ.front());
                 _mouseQ.pop();
             } else if (!stopping && _mouseRefreshPending.exchange(false)) {
-                refresh = true;
-                force = _mouseForceRescan.exchange(false);
+                refreshMouse = true;
+                forceMouse = _mouseForceRescan.exchange(false);
                 genBefore = _mouseWriteGen.load();
+            } else if (!stopping && _kbRefreshPending.exchange(false)) {
+                refreshKb = true;
+                forceKb = _kbForceRescan.exchange(false);
+                kbGenBefore = _kbWriteGen.load();
             }
         }
         if (action.run)
             action.run(action.gen);
-        else if (!refresh) {
+        else if (!refreshMouse && !refreshKb) {
             if (stopping) break;
             WaitForMultipleObjects(2, waits, FALSE, INFINITE);
-        } else {
-            MouseSnapshot ms = _hub.ReadMouseSnapshot(force);
+        } else if (refreshMouse) {
+            MouseSnapshot ms = _hub.ReadMouseSnapshot(forceMouse);
             if (_mouseWriteGen.load() != genBefore) {
-                if (force) PostUi([this] { RefreshFinished(true); });
+                if (forceMouse) PostUi([this] { RefreshFinished(1); });
                 continue;
             }
             _shm.WriteMouse(ms);
-            PostUi([this, ms = std::move(ms), genBefore, force]() mutable {
-                if (force) RefreshFinished(true);
+            PostUi([this, ms = std::move(ms), genBefore, forceMouse]() mutable {
+                if (forceMouse) RefreshFinished(1);
                 if (_mouseWriteGen.load() != genBefore || MouseVisualEquals(_snap.mouse, ms)) return;
                 const auto& prev = _snap.mouse;
                 const bool layoutChanged = prev.connected != ms.connected || prev.hasDpi != ms.hasDpi ||
@@ -240,6 +246,21 @@ void D2dPanelApp::MouseWorkerLoop() {
                 else
                     RepaintViewport(0, heroOnly ? kHeroTop + kHeroH + 2 : 10000);
             });
+        } else if (refreshKb) {
+            KeyboardSnapshot kb = _hub.ReadKeyboardSnapshot(forceKb, !forceKb);
+            if (_kbWriteGen.load() != kbGenBefore) {
+                if (forceKb) PostUi([this] { RefreshFinished(2); });
+                continue;
+            }
+            _shm.WriteKeyboard(kb);
+            PostUi([this, kb = std::move(kb), kbGenBefore, forceKb]() mutable {
+                if (forceKb) RefreshFinished(2);
+                if (_kbWriteGen.load() != kbGenBefore || KeyboardVisualEquals(_snap.keyboard, kb)) return;
+                _snap.keyboard = std::move(kb);
+                SyncLiveSlidersFromState();
+                NotifyDaemonSync();
+                if (_page == Page::Keyboard || _page == Page::Lighting) RequestPaint();
+            });
         }
     }
 }
@@ -249,6 +270,8 @@ void D2dPanelApp::SyncLiveSlidersFromState() {
         _liveBri = _config.mbBrightness;
         _liveRamBri = _config.ramBrightness;
         _liveSpd = _config.mbSpeed;
+        _liveKbBri = _config.kbBrightness;
+        _liveKbSpd = _config.kbSpeed;
         if (_snap.mouse.connected && _snap.mouse.hasDpi) {
             _pendingDpi = _snap.mouse.currentDpi;
             if (_focusedInput != CID_DPI_CUSTOM_INPUT) _dpiEditText = std::to_string(_pendingDpi);
@@ -295,10 +318,19 @@ void D2dPanelApp::AcceptSavedLighting(const AppConfig& saved, uint64_t generatio
     _config.ramMode = saved.ramMode;
     _config.ramBrightness = saved.ramBrightness;
     _config.ramSpeed = saved.ramSpeed;
+    _config.syncKbWithMotherboard = saved.syncKbWithMotherboard;
+    _config.kbEnabled = saved.kbEnabled;
+    _config.kbMode = saved.kbMode;
+    _config.kbColorHex = saved.kbColorHex;
+    _config.kbBrightness = saved.kbBrightness;
+    _config.kbSpeed = saved.kbSpeed;
     if (_focusedInput != CID_LIGHT_HEX_INPUT) _hexEditText = saved.mbColorHex;
     if (_draggingSlider != CID_LIGHT_BRI_SLIDER) _liveBri = saved.mbBrightness;
     if (_draggingSlider != CID_LIGHT_SPD_SLIDER) _liveSpd = saved.mbSpeed;
     if (_draggingSlider != CID_RAM_BRI_SLIDER) _liveRamBri = saved.ramBrightness;
+    if (_draggingSlider != CID_KB_BRI_SLIDER && _draggingSlider != CID_LIGHT_KB_BRI_SLIDER)
+        _liveKbBri = saved.kbBrightness;
+    if (_draggingSlider != CID_KB_SPD_SLIDER) _liveKbSpd = saved.kbSpeed;
     if (saved.mbBrightness > 0) _lastLitBrightness = saved.mbBrightness;
     _confirmLightVisible = false;
     RequestPaint();
@@ -318,23 +350,26 @@ void D2dPanelApp::SendLighting(const LightingRequest& req, const std::string& la
     auto res = _hub.ApplyLighting(req);
     PostUi([this, res = std::move(res), label, gen, flash = req.saveMotherboardFlash]() {
         if (!flash && gen != _lightWriteGen.load()) return;
-        const bool changed = _snap.motherboardRgb.connected != res.mbOk ||
-                             (res.ramAttempted && res.ramOk && !_snap.ramRgb.available);
-        _snap.motherboardRgb.connected = res.mbOk;
+        const bool mbChanged = res.mbAttempted && _snap.motherboardRgb.connected != res.mbOk;
+        const bool ramChanged = res.ramAttempted && res.ramOk && !_snap.ramRgb.available;
+        const bool kbChanged = res.kbAttempted && res.kbOk && !_snap.keyboard.connected;
+        if (res.mbAttempted) _snap.motherboardRgb.connected = res.mbOk;
         if (res.ramAttempted && res.ramOk) _snap.ramRgb.available = true;
+        if (res.kbAttempted && res.kbOk) _snap.keyboard.connected = true;
         _footerStatus = Utf8ToWide(res.BuildStatusSummary(label));
-        _footerTone = res.AllSucceeded() ? 1 : res.mbOk ? 2 : 3;
-        if (changed && _page == Page::Lighting)
+        _footerTone = res.AllSucceeded() ? 1 : ((!res.mbAttempted || res.mbOk) ? 2 : 3);
+        if ((mbChanged || ramChanged || kbChanged) && (_page == Page::Lighting || _page == Page::Keyboard))
             RequestPaint();
         else
             RepaintFooter();
     });
 }
 
-void D2dPanelApp::DispatchLighting(bool saveFlash, const std::string& okLabel) {
+void D2dPanelApp::DispatchLighting(bool saveFlash, const std::string& okLabel, bool touchMb, bool touchRam,
+                                   bool touchKb) {
     if (_demo) return;
     SetStatus(saveFlash ? "正在写入闪存…" : "正在应用灯效…", 0);
-    auto req = LightingRequest::FromConfig(_config, saveFlash);
+    auto req = LightingRequest::FromConfig(_config, saveFlash, touchMb, touchRam, touchKb);
     {
         std::lock_guard<std::mutex> lk(_mbQMutex);
         const auto gen = ++_lightWriteGen;
@@ -344,12 +379,42 @@ void D2dPanelApp::DispatchLighting(bool saveFlash, const std::string& okLabel) {
             _hasCoalescedLight = false;
             _mbQ.push([this, req = std::move(req), okLabel, gen] { SendLighting(req, okLabel, gen); });
         } else {
+            // Preserve any pending bus target when coalescing rapid edits across zones.
+            if (_hasCoalescedLight) {
+                req.touchMb |= _coalescedLightReq.touchMb;
+                req.touchRam |= _coalescedLightReq.touchRam;
+                req.touchKb |= _coalescedLightReq.touchKb;
+            }
             _coalescedLightReq = std::move(req);
             _coalescedLightLabel = okLabel;
             _hasCoalescedLight = true;
         }
     }
     SetEvent(_mbQSignal.Get());
+}
+
+void D2dPanelApp::ApplyKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked,
+                                        const std::string& label) {
+    if (_demo) return;
+    SetStatus("正在更新键盘设置…", 0);
+    const uint64_t gen = ++_kbWriteGen;
+    QueueMouseWrite([this, sleepMinutes, knobLightingMode, winKeyLocked, label, gen](uint64_t) {
+        std::string err;
+        bool ok = _hub.SetKeyboardSettings(sleepMinutes, knobLightingMode, winKeyLocked, err);
+        KeyboardSnapshot kb = _hub.ReadKeyboardSnapshot(false, false);
+        _shm.WriteKeyboard(kb);
+        NotifyDaemonSync();
+        PostUi([this, ok, err, label, gen, kb = std::move(kb)]() mutable {
+            if (_kbWriteGen.load() != gen) return;
+            _snap.keyboard = std::move(kb);
+            _footerStatus = Utf8ToWide(ok ? label : err.empty() ? "键盘未响应" : err);
+            _footerTone = ok ? 1 : 3;
+            if (_page == Page::Keyboard)
+                RequestPaint();
+            else
+                RepaintFooter();
+        });
+    });
 }
 
 void D2dPanelApp::DispatchFanProfile(const std::string& profile, const std::string& label) {
@@ -453,12 +518,14 @@ void D2dPanelApp::ApplyTypedHex() {
     }
     _focusedInput = CID_NONE;
     _confirmLightVisible = false;
+    const bool wasOff = !_config.lightsEnabled;
     SetMasterLighting(true);
     _config.mbColorHex = norm;
     _hexEditText = norm;
     QueueConfigSave();
     RequestPaint();
-    DispatchLighting(false, norm);
+    DispatchLighting(false, norm, true, wasOff || _config.syncRamWithMotherboard,
+                     wasOff || _config.syncKbWithMotherboard);
 }
 
 int D2dPanelApp::FindDpiPresetSlot(int dpi) const {

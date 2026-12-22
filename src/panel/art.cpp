@@ -211,14 +211,107 @@ void D2dPanelApp::Painter::LightArt(float cx, float cy) {
     }
 }
 
+void D2dPanelApp::Painter::KeyboardArt(float cx, float cy) {
+    const auto& kb = app._snap.keyboard;
+    const bool known = (kb.connected || kb.asleep) && kb.identity.family == KeyboardFamily::IlovbeeB87;
+    const bool lit = kb.connected && p.lights.keyboard != 0;
+    const Color glow = lit ? p.lights.keyboard : 0xFF979FB1;
+
+    // Slight isometric tilt matching LightArt, keeping the full TKL footprint crisp inside the hero.
+    Transform pose(rt, Matrix3x2F::Translation(-50, -44) * Matrix3x2F(1.06f, -0.115f, 0.085f, 0.96f, cx - 2, cy + 2));
+
+    auto& g = *app._iconCache;
+    constexpr Glyph rows[6] = {Glyph::KbRow0, Glyph::KbRow1, Glyph::KbRow2,
+                               Glyph::KbRow3, Glyph::KbRow4, Glyph::KbRow5};
+
+    if (!known) {
+        // Offline or unverified receiver: show clean architectural outline only.
+        auto body = D2D1::RoundedRect({1.5f, 20.5f, 98.5f, 64.5f}, 3.6f, 3.6f);
+        rt->FillRoundedRectangle(body, Ink(Alpha(p.chassis, 145)));
+        rt->DrawRoundedRectangle(body, Ink(p.secondary), 1.45f);
+        for (auto r : rows)
+            if (auto* path = g[r]) rt->DrawGeometry(path, Ink(Alpha(p.muted, 155)), 0.7f);
+        Dot(91.4f, 27.0f, 3.0f, p.secondary, 1.1f);
+        return;
+    }
+
+    // Soft drop shadow
+    for (int i = 4; i >= 1; --i) {
+        auto sh = D2D1::RoundedRect({1.5f + i * 0.6f, 22.0f + i * 1.15f, 98.5f + i * 0.6f, 65.5f + i * 1.15f},
+                                    4.0f, 4.0f);
+        rt->FillRoundedRectangle(sh, Ink(app._isDark ? 0x1A080C0B : 0x0E12201A));
+    }
+
+    // Two-tone ilovbee B87 "Bee Forest" shell: deep forest-green lower chassis + crisp snow-white top bezel.
+    rt->FillRoundedRectangle(D2D1::RoundedRect({1.5f, 23.0f, 98.5f, 66.2f}, 3.8f, 3.8f), Ink(0xFF1D4533));
+    auto topCase = D2D1::RoundedRect({1.2f, 20.2f, 98.8f, 63.4f}, 3.6f, 3.6f);
+    rt->FillRoundedRectangle(topCase, Ink(0xFFF3F6F9));
+    rt->DrawRoundedRectangle(topCase, Ink(0xFF8C9AAD), 0.75f);
+
+    // Key-well plate & under-keycap RGB glow
+    auto plate = D2D1::RoundedRect({4.0f, 23.4f, 95.6f, 60.8f}, 1.8f, 1.8f);
+    rt->FillRoundedRectangle(plate, Ink(0xFF141D1A));
+    if (lit) {
+        if (auto* spectrum = app._brushes.spectrum; p.lights.keyboardSpectrum && spectrum) {
+            spectrum->SetStartPoint({4.0f, 42.0f});
+            spectrum->SetEndPoint({95.6f, 42.0f});
+            spectrum->SetOpacity(0.78f);
+            rt->FillRoundedRectangle(plate, spectrum);
+            spectrum->SetOpacity(1.0f);
+        } else {
+            rt->FillRoundedRectangle(plate, Ink(Alpha(glow, 175)));
+        }
+    }
+
+    // Left edge RGB side light bar
+    if (lit && p.lights.keyboardSpectrum && app._brushes.spectrum) {
+        auto* spectrum = app._brushes.spectrum;
+        spectrum->SetStartPoint({2.6f, 25.5f});
+        spectrum->SetEndPoint({2.6f, 58.5f});
+        rt->DrawLine({2.6f, 25.5f}, {2.6f, 58.5f}, spectrum, 1.45f, app._roundStroke);
+    } else {
+        Line(2.6f, 25.5f, 2.6f, 58.5f, lit ? glow : 0xFFA6B2C0, 1.45f);
+    }
+
+    // Bee Forest vertical green gradient keycaps (top snow-mint -> bottom deep forest moss).
+    constexpr Color keyFill[6] = {0xFFE7F3EC, 0xFFBBE0CB, 0xFF7EB899, 0xFF4B8E6C, 0xFF2B6348, 0xFF1A4330};
+    constexpr Color keyEdge[6] = {0xFFB5CEC0, 0xFF89B49C, 0xFF548D6F, 0xFF2E664A, 0xFF1A422F, 0xFF0E291D};
+    for (int i = 0; i < 6; ++i) {
+        auto* path = g[rows[i]];
+        if (!path) continue;
+        // Subtle south-edge side-print glow when backlit
+        if (lit) {
+            Transform south(rt, Matrix3x2F::Translation(0.0f, 0.55f));
+            rt->FillGeometry(path, Ink(Alpha(glow, 128)));
+        }
+        rt->FillGeometry(path, Ink(keyFill[i]));
+        rt->DrawGeometry(path, Ink(keyEdge[i]), 0.42f);
+    }
+
+    // Top-right CNC silver metallic rotary knob
+    const float kx = 91.2f, ky = 26.9f;
+    Dot(kx + 0.4f, ky + 1.0f, 3.25f, 0xFF2B3532);
+    Dot(kx, ky, 3.15f, 0xFF7E8A99);
+    if (auto* metal = app._brushes.ceramic) {
+        metal->SetStartPoint({kx - 2.6f, ky - 2.6f});
+        metal->SetEndPoint({kx + 2.6f, ky + 2.6f});
+        rt->FillEllipse(D2D1::Ellipse({kx, ky}, 2.65f, 2.65f), metal);
+    } else {
+        Dot(kx, ky, 2.65f, 0xFFE6EBF3);
+    }
+    Dot(kx, ky, 2.65f, 0xFF6B7787, 0.45f);
+    Dot(kx, ky, 1.35f, 0x606B7787, 0.45f);
+}
+
 void D2dPanelApp::Painter::Hero() {
     const float t = y + kHeroTop, l = x + 17;
     const float cx = x + kContentW - 76, cy = t + kHeroH / 2;
     const auto& c = app._config;
-    const bool cooling = app._page == Page::Cooling, lighting = app._page == Page::Lighting;
+    const bool cooling = app._page == Page::Cooling, lighting = app._page == Page::Lighting,
+               keyboard = app._page == Page::Keyboard;
     const auto& f = app._snap.fans;
     const bool thermal = app._snap.isAdmin && f.connected;
-    if (lighting) Track(CID_LIGHT_MASTER_TOGGLE, l - 3, t + 70, 42, 28, true, L"同时关闭或恢复主板和内存灯光");
+    if (lighting) Track(CID_LIGHT_MASTER_TOGGLE, l - 3, t + 70, 42, 28, true, L"同时关闭或恢复主板、内存与键盘灯光");
     if (!Row(t, kHeroH)) return;
     auto panel = D2D1::RoundedRect({x, t, x + kContentW, t + kHeroH}, 14, 14);
     if (auto* b = app._brushes.hero) {
@@ -268,9 +361,55 @@ void D2dPanelApp::Painter::Hero() {
             FanArt(cx, cy, thermal ? p.main.fill : p.muted);
         else if (lighting)
             LightArt(cx, cy);
+        else if (keyboard)
+            KeyboardArt(cx, cy);
         else
             MouseArt(cx, cy - 1);
         rt->PopAxisAlignedClip();
+    }
+
+    if (keyboard) {
+        const auto& kb = app._snap.keyboard;
+        const bool present = kb.connected || kb.asleep;
+        auto name = present ? Utf8ToWide(kb.deviceName) : L"键盘未连接";
+        if (name.size() > 22) name = name.substr(0, 21) + L"…";
+        Text(name, name.size() > 18 ? app._tfTitle : app._tfBrand, l, t + 12, 200, 31, p.ink);
+        if (kb.connected) {
+            Icon(kb.isWired ? Glyph::Usb : Glyph::Wireless, l, t + 47, 16, p.accent);
+            std::wstring link = kb.isWired ? L"USB 有线" : kb.isBluetooth ? L"蓝牙无线" : L"2.4G 无线";
+            if (kb.identity.finish == KeyboardFinish::BeeForest) link += L"   ·   蜂林侧刻";
+            Text(link, app._tfSmall, l + 21, t + 43, 182, 24, p.secondary);
+        } else if (kb.asleep) {
+            Dot(l + 3, t + 54, 3, p.amber);
+            Text(L"2.4G 休眠  ·  按任意键唤醒", app._tfSmall, l + 13, t + 42, 188, 24, p.secondary);
+        } else {
+            Dot(l + 3, t + 54, 3, p.muted);
+            Text(L"未检测到兼容键盘或接收器", app._tfSmall, l + 13, t + 42, 188, 24, p.secondary);
+        }
+        if (kb.connected && kb.hasBattery) {
+            int percent = std::clamp(kb.batteryPercent, 0, 100);
+            bool charging = kb.IsCharging();
+            Color battery = percent <= c.lowBatteryThreshold && !charging ? p.error : p.accent;
+            Box(l, t + 78, 26, 13, 3, 0, battery, 1.25f);
+            Box(l + 27.6f, t + 82, 2, 5, 1, battery);
+            if (percent) Box(l + 2.6f, t + 80.6f, std::max(2.0f, 20.8f * percent / 100), 7.8f, 1.6f, battery);
+            Text(std::to_wstring(percent) + L"%", app._tfMonoMd, l + 37, t + 72, 42, 24, battery);
+            if (charging) {
+                Icon(Glyph::Bolt, l + 80, t + 77, 14, battery);
+                Text(L"充电中", app._tfSmall, l + 97, t + 72, 66, 24, p.secondary);
+            } else if (percent <= c.lowBatteryThreshold)
+                Text(L"电量低", app._tfSmall, l + 79, t + 72, 66, 24, battery);
+        } else if (kb.connected) {
+            Dot(l + 3, t + 84, 3, p.main.fill);
+            std::wstring info = kb.identity.firmwareVersion.empty()
+                                    ? L"在线  ·  2.4G 固件未报电量"
+                                    : L"在线  ·  固件 v" + Utf8ToWide(kb.identity.firmwareVersion);
+            Text(info, app._tfSmall, l + 13, t + 72, 188, 24, p.secondary);
+        } else {
+            Text(kb.asleep ? L"唤醒后按 F5 同步当前状态" : L"当前离线  ·  连接后按 F5 刷新", app._tfSmall, l, t + 72,
+                 198, 24, p.muted);
+        }
+        return;
     }
 
     if (lighting) {

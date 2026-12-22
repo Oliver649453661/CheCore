@@ -18,12 +18,36 @@ void D2dPanelApp::PopulateSample(bool offline) {
     _config.mbBrightness = 10;
     _config.ramColorHex = "#38BDF8";
     _config.ramBrightness = 55;
+    _config.kbColorHex = "#38BDF8";
+    _config.kbBrightness = 100;
+    _config.kbSpeed = 4;
     _hexEditText = _config.mbColorHex;
     _snap = {};
     _footerStatus.clear();
     _footerTone = 0;
     if (offline) return;
     _snap.motherboardRgb.connected = true;
+    {
+        _snap.keyboard.connected = true;
+        _snap.keyboard.receiverPresent = true;
+        _snap.keyboard.deviceName = "ilovbee B87";
+        _snap.keyboard.vendorId = 0x3554;
+        _snap.keyboard.productId = 0xFA09;
+        _snap.keyboard.identity.family = KeyboardFamily::IlovbeeB87;
+        _snap.keyboard.identity.finish = KeyboardFinish::BeeForest;
+        _snap.keyboard.identity.firmwareVersion = "1.0";
+        _snap.keyboard.hasLighting = true;
+        _snap.keyboard.effectId = 12;
+        _snap.keyboard.brightness = 4;
+        _snap.keyboard.speed = 4;
+        _snap.keyboard.colorSlot = 5;
+        _snap.keyboard.activeColorHex = "#38BDF8";
+        _snap.keyboard.hasSettings = true;
+        _snap.keyboard.winKeyLocked = false;
+        _snap.keyboard.sleepMinutes = 5;
+        _snap.keyboard.knobLightingMode = false;
+        _snap.keyboard.osMode = 0;
+    }
     {
         _snap.mouse.connected = true;
         _snap.mouse.identity = {MouseFamily::ProXSuperlight, 3};
@@ -307,7 +331,9 @@ std::string D2dPanelApp::RunUiBenchmark(double dpi) {
     t0 = nowUs();
     for (int i = 0; i < 100000; ++i) {
         std::atomic_signal_fence(std::memory_order_seq_cst);
-        if (MbVisualEquals(app._snap, snapCopy) && MouseVisualEquals(app._snap.mouse, snapCopy.mouse)) ++eqHits;
+        if (MbVisualEquals(app._snap, snapCopy) && MouseVisualEquals(app._snap.mouse, snapCopy.mouse) &&
+            KeyboardVisualEquals(app._snap.keyboard, snapCopy.keyboard))
+            ++eqHits;
     }
     double telemetryNoopUs = (nowUs() - t0) / 100000.0;
 

@@ -6,14 +6,14 @@
 
 namespace checore::panel {
 
-enum class Page { Mouse, Cooling, Lighting };
+enum class Page { Mouse, Keyboard, Cooling, Lighting };
 
 inline constexpr float kShadowPadL = 18, kShadowPadR = 18, kShadowPadT = 16, kShadowPadB = 20;
 inline constexpr float kChassisW = 408, kPadX = 18, kContentW = kChassisW - kPadX * 2;
 inline constexpr float kHeaderH = 94, kViewportH = 450, kFooterH = 48;
 inline constexpr float kSliderInset = 9;
 inline constexpr float kHeroTop = 16, kHeroH = 112;
-inline constexpr float kFineH = 52, kConfirmH = 64, kFanStep = 90, kRamEditH = 78;
+inline constexpr float kFineH = 52, kConfirmH = 64, kFanStep = 90, kRamEditH = 78, kKbEditH = 78;
 inline constexpr float kPresetY = 234, kRateY = 318, kOnboardY = 372;
 inline constexpr float kFanListY = 262, kRamY = 354;
 
@@ -27,6 +27,10 @@ inline constexpr const char* kSwatchNamesU8[] = {"冰蓝",   "纯白", "天蓝",
                                                  "翡翠绿", "琥珀", "珊瑚红", "紫罗兰"};
 inline constexpr const char* kMbModeIds[] = {"Static", "Pulse", "ColorCycle", "Wave", "Flash"};
 inline constexpr const wchar_t* kMbModeLabelsW[] = {L"常亮", L"呼吸", L"循环", L"波浪", L"闪烁"};
+inline constexpr const char* kKbModeIds[] = {"Static", "Pulse", "ColorCycle", "Wave", "Reactive"};
+inline constexpr const wchar_t* kKbModeLabelsW[] = {L"常亮", L"呼吸", L"循环", L"波浪", L"单点"};
+inline constexpr int kKbSleepVals[] = {1, 3, 5, 10, 0};
+inline constexpr const wchar_t* kKbSleepLabelsW[] = {L"1 分", L"3 分", L"5 分", L"10 分", L"常亮"};
 inline constexpr const char* kFanProfIds[] = {"Bios", "Silent", "Standard", "Turbo", "Full"};
 inline constexpr const wchar_t* kFanProfLabelsW[] = {L"BIOS", L"静音", L"标准", L"性能", L"满速"};
 inline constexpr int kRateVals[] = {125, 250, 500, 1000};

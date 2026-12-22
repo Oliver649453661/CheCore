@@ -8,7 +8,7 @@ using namespace panel;
 void D2dPanelApp::SelectPage(Page page) {
     if (_draggingSlider != CID_NONE || _page == page) return;
     _page = page;
-    if (!_refreshMouse && !_refreshBoard && !_autoStartBusy) {
+    if (!_refreshMouse && !_refreshKeyboard && !_refreshBoard && !_autoStartBusy) {
         _footerStatus.clear();
         _footerTone = 0;
     }
@@ -18,13 +18,17 @@ void D2dPanelApp::SelectPage(Page page) {
     if (_hwnd) {
         KillTimer(_hwnd, kTimerHoverTip);
         KillTimer(_hwnd, kTimerCaret);
-        // No fan telemetry is displayed on the mouse or lighting pages.
+        // No fan telemetry is displayed on the mouse, keyboard, or lighting pages.
         KillTimer(_hwnd, kTimerMbPoll);
         if (!_demo && (page == Page::Cooling || page == Page::Lighting)) {
             _mbRefreshPending = true;
             SetEvent(_mbQSignal.Get());
             SetTimer(_hwnd, kTimerMbPoll, page == Page::Cooling ? UINT(_config.pollIntervalSeconds * 1000) : 15000,
                      nullptr);
+        }
+        if (!_demo && (page == Page::Keyboard || page == Page::Lighting)) {
+            _kbRefreshPending = true;
+            SetEvent(_mouseQSignal.Get());
         }
     }
     RequestPaint();
@@ -44,6 +48,7 @@ D2dPanelApp::ControlId D2dPanelApp::HitTest(float dx, float dy, HitRect* out) co
 
 bool D2dPanelApp::IsSlider(ControlId id) {
     return id == CID_LIGHT_BRI_SLIDER || id == CID_LIGHT_SPD_SLIDER || id == CID_RAM_BRI_SLIDER ||
+           id == CID_LIGHT_KB_BRI_SLIDER || id == CID_KB_BRI_SLIDER || id == CID_KB_SPD_SLIDER ||
            id == CID_DPI_SLIDER || (id >= CID_FAN_MANUAL_SLIDER && id <= CID_FAN_CURVE_FULL_TEMP);
 }
 
@@ -93,24 +98,47 @@ void D2dPanelApp::UpdateSliderFromMouse(float dipX, bool commit) {
     if (_draggingSlider == CID_LIGHT_BRI_SLIDER) {
         update(_liveBri, ((int)std::lround(ratio * 100.0f / 5.0f)) * 5);
         if (commit) {
+            const bool masterChanged = (_liveBri > 0) != _config.lightsEnabled;
             _config.mbBrightness = _liveBri;
             SetMasterLighting(_liveBri > 0);
             QueueConfigSave();
-            DispatchLighting(false, "亮度 " + std::to_string(_liveBri) + "%");
+            DispatchLighting(false, "亮度 " + std::to_string(_liveBri) + "%", true,
+                             masterChanged || _config.syncRamWithMotherboard,
+                             masterChanged || _config.syncKbWithMotherboard);
         }
     } else if (_draggingSlider == CID_RAM_BRI_SLIDER) {
         update(_liveRamBri, int(std::lround(ratio * 20)) * 5);
         if (commit) {
             _config.ramBrightness = _liveRamBri;
             QueueConfigSave();
-            DispatchLighting(false, "内存灯亮度 " + std::to_string(_liveRamBri) + "%");
+            DispatchLighting(false, "内存灯亮度 " + std::to_string(_liveRamBri) + "%", false, true, false);
+        }
+    } else if (_draggingSlider == CID_KB_BRI_SLIDER || _draggingSlider == CID_LIGHT_KB_BRI_SLIDER) {
+        update(_liveKbBri, int(std::lround(ratio * 4)) * 25);
+        if (commit) {
+            const bool needMaster = _liveKbBri > 0 && !_config.lightsEnabled;
+            if (needMaster) SetMasterLighting(true);
+            _config.syncKbWithMotherboard = false;
+            _config.kbEnabled = _liveKbBri > 0;
+            _config.kbBrightness = _liveKbBri;
+            QueueConfigSave();
+            DispatchLighting(false, "键盘亮度 " + std::to_string(_liveKbBri) + "%", needMaster, needMaster, true);
+        }
+    } else if (_draggingSlider == CID_KB_SPD_SLIDER) {
+        update(_liveKbSpd, 1 + int(std::lround(ratio * 4.0f)));
+        if (commit) {
+            _config.syncKbWithMotherboard = false;
+            _config.kbSpeed = _liveKbSpd;
+            QueueConfigSave();
+            DispatchLighting(false, "键盘速度 L" + std::to_string(_liveKbSpd), false, false, true);
         }
     } else if (_draggingSlider == CID_LIGHT_SPD_SLIDER) {
         update(_liveSpd, 1 + (int)std::lround(ratio * 5.0f));
         if (commit) {
             _config.mbSpeed = _liveSpd;
             QueueConfigSave();
-            DispatchLighting(false, "速度 L" + std::to_string(_liveSpd));
+            DispatchLighting(false, "速度 L" + std::to_string(_liveSpd), true, _config.syncRamWithMotherboard,
+                             _config.syncKbWithMotherboard);
         }
     } else if (_draggingSlider == CID_DPI_SLIDER) {
         int raw = 400 + (int)std::lround(ratio * 6000.0f);
@@ -173,26 +201,30 @@ void D2dPanelApp::HandleClick(ControlId id) {
     if (id == CID_LIGHT_MASTER_TOGGLE) {
         SetMasterLighting(!_config.lightsEnabled);
         QueueConfigSave();
-        DispatchLighting(false, _config.lightsEnabled ? "灯光已开启" : "已一键关灯");
+        DispatchLighting(false, _config.lightsEnabled ? "灯光已开启" : "已一键关灯", true, true, true);
     } else if (id == CID_LIGHT_SAVE_FLASH) {
         _confirmLightVisible = !_confirmLightVisible;
         if (_confirmLightVisible) _reveal = CID_LIGHT_CONFIRM;
     } else if (id == CID_LIGHT_CANCEL || id == CID_LIGHT_CONFIRM) {
         _confirmLightVisible = false;
-        if (id == CID_LIGHT_CONFIRM) DispatchLighting(true, "已写入主板闪存");
+        if (id == CID_LIGHT_CONFIRM) DispatchLighting(true, "已写入主板闪存", true, false, false);
     } else if (id >= CID_LIGHT_MODE_0 && id <= CID_LIGHT_MODE_4) {
         int idx = id - CID_LIGHT_MODE_0;
+        const bool wasOff = !_config.lightsEnabled;
         SetMasterLighting(true);
         _config.mbMode = kMbModeIds[idx];
         QueueConfigSave();
-        DispatchLighting(false, WideToUtf8(kMbModeLabelsW[idx]));
+        DispatchLighting(false, WideToUtf8(kMbModeLabelsW[idx]), true, wasOff || _config.syncRamWithMotherboard,
+                         wasOff || _config.syncKbWithMotherboard);
     } else if (id >= CID_LIGHT_SWATCH_0 && id <= CID_LIGHT_SWATCH_7) {
         int idx = id - CID_LIGHT_SWATCH_0;
+        const bool wasOff = !_config.lightsEnabled;
         SetMasterLighting(true);
         _config.mbColorHex = kSwatchHexes[idx];
         _hexEditText = _config.mbColorHex;
         QueueConfigSave();
-        DispatchLighting(false, std::string(kSwatchNamesU8[idx]));
+        DispatchLighting(false, std::string(kSwatchNamesU8[idx]), true, wasOff || _config.syncRamWithMotherboard,
+                         wasOff || _config.syncKbWithMotherboard);
     } else if (id == CID_LIGHT_HEX_INPUT) {
         FocusInput(id);
     } else if (id == CID_LIGHT_HEX_APPLY) {
@@ -202,19 +234,83 @@ void D2dPanelApp::HandleClick(ControlId id) {
         _config.syncRamWithMotherboard = !_config.syncRamWithMotherboard;
         if (!_config.syncRamWithMotherboard && _config.ramEnabled) _reveal = CID_RAM_BRI_SLIDER;
         QueueConfigSave();
-        DispatchLighting(false, _config.syncRamWithMotherboard ? "内存已同步主板" : "内存独立调色");
+        DispatchLighting(false, _config.syncRamWithMotherboard ? "内存已同步主板" : "内存独立调色", false, true, false);
     } else if (id == CID_RAM_ENABLE_TOGGLE) {
         _config.ramEnabled = !_config.ramEnabled;
         if (!_config.syncRamWithMotherboard && _config.ramEnabled) _reveal = CID_RAM_BRI_SLIDER;
         QueueConfigSave();
-        DispatchLighting(false, _config.ramEnabled ? "内存灯已开" : "内存灯已关");
+        DispatchLighting(false, _config.ramEnabled ? "内存灯已开" : "内存灯已关", false, true, false);
     } else if (id >= CID_RAM_SWATCH_0 && id <= CID_RAM_SWATCH_7) {
         int idx = id - CID_RAM_SWATCH_0;
         _config.ramEnabled = true;
         _config.ramColorHex = kSwatchHexes[idx];
         _config.ramMode = "Static";
         QueueConfigSave();
-        DispatchLighting(false, "内存: " + std::string(kSwatchNamesU8[idx]));
+        DispatchLighting(false, "内存: " + std::string(kSwatchNamesU8[idx]), false, true, false);
+    } else if (id == CID_LIGHT_KB_SYNC_BTN || id == CID_KB_SYNC_BTN) {
+        _config.syncKbWithMotherboard = !_config.syncKbWithMotherboard;
+        if (id == CID_LIGHT_KB_SYNC_BTN && !_config.syncKbWithMotherboard && _config.kbEnabled)
+            _reveal = CID_LIGHT_KB_BRI_SLIDER;
+        QueueConfigSave();
+        DispatchLighting(false, _config.syncKbWithMotherboard ? "键盘已同步主板" : "键盘独立调色", false, false, true);
+    } else if (id == CID_LIGHT_KB_ENABLE_TOGGLE || id == CID_KB_ENABLE_TOGGLE) {
+        const bool nextOn = id == CID_KB_ENABLE_TOGGLE ? !(_config.lightsEnabled && _config.kbEnabled) : !_config.kbEnabled;
+        const bool needMaster = nextOn && !_config.lightsEnabled;
+        if (needMaster) SetMasterLighting(true);
+        _config.kbEnabled = nextOn;
+        if (nextOn && _config.kbBrightness == 0) {
+            _config.kbBrightness = 100;
+            _liveKbBri = 100;
+        }
+        if (id == CID_LIGHT_KB_ENABLE_TOGGLE && !_config.syncKbWithMotherboard && _config.kbEnabled)
+            _reveal = CID_LIGHT_KB_BRI_SLIDER;
+        QueueConfigSave();
+        DispatchLighting(false, nextOn ? "键盘灯已开" : "键盘灯已关", needMaster, needMaster, true);
+    } else if (id >= CID_KB_MODE_0 && id <= CID_KB_MODE_4) {
+        int idx = id - CID_KB_MODE_0;
+        const bool needMaster = !_config.lightsEnabled;
+        if (needMaster) SetMasterLighting(true);
+        _config.syncKbWithMotherboard = false;
+        _config.kbEnabled = true;
+        if (_config.kbBrightness == 0) {
+            _config.kbBrightness = 100;
+            _liveKbBri = 100;
+        }
+        _config.kbMode = kKbModeIds[idx];
+        QueueConfigSave();
+        DispatchLighting(false, "键盘 · " + WideToUtf8(kKbModeLabelsW[idx]), needMaster, needMaster, true);
+    } else if ((id >= CID_KB_SWATCH_0 && id <= CID_KB_SWATCH_7) ||
+               (id >= CID_LIGHT_KB_SWATCH_0 && id <= CID_LIGHT_KB_SWATCH_7)) {
+        int idx = (id >= CID_KB_SWATCH_0 && id <= CID_KB_SWATCH_7) ? (id - CID_KB_SWATCH_0)
+                                                                   : (id - CID_LIGHT_KB_SWATCH_0);
+        const bool needMaster = !_config.lightsEnabled;
+        if (needMaster) SetMasterLighting(true);
+        _config.syncKbWithMotherboard = false;
+        _config.kbEnabled = true;
+        if (_config.kbBrightness == 0) {
+            _config.kbBrightness = 100;
+            _liveKbBri = 100;
+        }
+        if (_stricmp(_config.kbMode.c_str(), "ColorCycle") == 0 || _stricmp(_config.kbMode.c_str(), "Wave") == 0)
+            _config.kbMode = "Static";
+        _config.kbColorHex = kSwatchHexes[idx];
+        QueueConfigSave();
+        DispatchLighting(false, "键盘: " + std::string(kSwatchNamesU8[idx]), needMaster, needMaster, true);
+    } else if (id >= CID_KB_SLEEP_0 && id <= CID_KB_SLEEP_4) {
+        int mins = kKbSleepVals[id - CID_KB_SLEEP_0];
+        _snap.keyboard.sleepMinutes = mins;
+        ApplyKeyboardSettings(mins, _snap.keyboard.knobLightingMode, _snap.keyboard.winKeyLocked,
+                              mins == 0 ? "键盘休眠: 常亮" : "键盘休眠: " + std::to_string(mins) + " 分钟");
+    } else if (id == CID_KB_KNOB_MEDIA || id == CID_KB_KNOB_LIGHT) {
+        bool lightMode = (id == CID_KB_KNOB_LIGHT);
+        _snap.keyboard.knobLightingMode = lightMode;
+        ApplyKeyboardSettings(_snap.keyboard.sleepMinutes, lightMode, _snap.keyboard.winKeyLocked,
+                              lightMode ? "旋钮: 灯效模式" : "旋钮: 音量模式");
+    } else if (id == CID_KB_WINLOCK_TOGGLE) {
+        bool locked = !_snap.keyboard.winKeyLocked;
+        _snap.keyboard.winKeyLocked = locked;
+        ApplyKeyboardSettings(_snap.keyboard.sleepMinutes, _snap.keyboard.knobLightingMode, locked,
+                              locked ? "Win 键已锁定" : "Win 键已解锁");
     } else if (id == CID_ADMIN_ELEVATE) {
         _closeRequestedByElevate = true;
         ClosePanel();
@@ -330,12 +426,14 @@ void D2dPanelApp::HandleClick(ControlId id) {
         NotifyDaemonSync(true);
         _footerStatus = L"正在重探硬件…";
         _footerTone = 0;
-        _refreshBoard = _refreshMouse = true;
+        _refreshBoard = _refreshMouse = _refreshKeyboard = true;
         _mbForceRescan = true;
         _mbRefreshPending = true;
         SetEvent(_mbQSignal.Get());
         _mouseForceRescan = true;
         _mouseRefreshPending = true;
+        _kbForceRescan = true;
+        _kbRefreshPending = true;
         SetEvent(_mouseQSignal.Get());
     } else if (id == CID_THEME_BTN) {
         _isDark = !_isDark;
@@ -402,14 +500,14 @@ void D2dPanelApp::HandleKeyDown(WPARAM vk) {
         return;
     }
     if (_pressedId != CID_NONE) return;
-    if (ctrl && vk >= '1' && vk <= '3') {
+    if (ctrl && vk >= '1' && vk <= '4') {
         SelectPage(Page(vk - '1'));
         return;
     }
     if (vk == VK_TAB) {
         const int delta = (GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1;
         if (ctrl)
-            SelectPage(Page((int(_page) + delta + 3) % 3));
+            SelectPage(Page((int(_page) + delta + 4) % 4));
         else
             MoveKeyboardFocus(delta);
         return;
@@ -491,6 +589,17 @@ void D2dPanelApp::HandleKeyDown(WPARAM vk) {
                 break;
             case CID_RAM_BRI_SLIDER:
                 value = _liveRamBri;
+                break;
+            case CID_KB_BRI_SLIDER:
+            case CID_LIGHT_KB_BRI_SLIDER:
+                value = _liveKbBri;
+                step = 25;
+                break;
+            case CID_KB_SPD_SLIDER:
+                value = _liveKbSpd;
+                low = 1;
+                high = 5;
+                step = 1;
                 break;
             case CID_LIGHT_SPD_SLIDER:
                 value = _liveSpd;
