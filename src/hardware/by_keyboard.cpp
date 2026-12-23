@@ -388,8 +388,19 @@ bool ByKeyboardClient::PatchLedAndPalette(std::array<uint8_t, kLedConfigLen>& cf
 void ByKeyboardClient::WaitKeysQuiet(DWORD maxWaitMs) {
     const ULONGLONG deadline = GetTickCount64() + maxWaitMs;
     while (GetTickCount64() < deadline) {
-        bool down = (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0 || (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
-        if (!down) return;
+        bool anyKeyDown = false;
+        // Check all keyboard virtual keys (skip mouse 0x01..0x07 and toggle lock states).
+        for (int vk = 0x08; vk <= 0xFE; ++vk) {
+            if (vk == VK_CAPITAL || vk == VK_NUMLOCK || vk == VK_SCROLL || vk == VK_KANA || vk == VK_JUNJA ||
+                vk == VK_FINAL || vk == VK_KANJI || vk == VK_PACKET) {
+                continue;
+            }
+            if ((GetAsyncKeyState(vk) & 0x8000) != 0) {
+                anyKeyDown = true;
+                break;
+            }
+        }
+        if (!anyKeyDown) return;
         Sleep(15);
     }
 }
@@ -511,6 +522,7 @@ bool ByKeyboardClient::AcquireSession(bool forceRescan, HidSession& out, bool& r
 }
 
 bool ByKeyboardClient::QueryIdentityLocked(HANDLE h, KeyboardIdentity& out) {
+    WaitKeysQuiet(400);
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (attempt > 0) Sleep(40);
         DrainInput(h);
@@ -549,6 +561,7 @@ bool ByKeyboardClient::QueryLinkOnlineLocked(HANDLE h, bool& online) {
 bool ByKeyboardClient::ReadBlockLocked(HANDLE h, uint8_t readCmd, std::vector<uint8_t>& out, size_t expectedLen,
                                        int maxAttempts) {
     out.clear();
+    WaitKeysQuiet(400);
     const int attempts = std::clamp(maxAttempts, 1, 3);
     for (int attempt = 0; attempt < attempts; ++attempt) {
         if (attempt > 0) Sleep(80);
@@ -591,7 +604,7 @@ bool ByKeyboardClient::ReadBlockLocked(HANDLE h, uint8_t readCmd, std::vector<ui
 
 bool ByKeyboardClient::WriteBlockLocked(HANDLE h, uint8_t writeCmd, std::span<const uint8_t> payload,
                                         std::string& err) {
-    WaitKeysQuiet(200);
+    WaitKeysQuiet(500);
     DrainInput(h);
     const size_t nPkg = (payload.size() + kChunkMax - 1) / kChunkMax;
     if (nPkg == 0 || nPkg > 64) {
@@ -702,16 +715,28 @@ KeyboardSnapshot ByKeyboardClient::ReadSnapshot(bool forceRescan, bool respectUs
         return snap;
     }
 
-    // SinoWealth wired HID Feature reads briefly pause LED scanning on the MCU
-    // (visible single blink). On warm polls of an already-verified wired board,
-    // verify USB presence via OS handle open only (zero USB packets, zero blink).
-    if (!forceRescan && !_cachedWiredPath.empty() && _hasCachedWiredIdentity) {
+    // Routine warm polls must never disrupt active typing or LED PWM:
+    // - Wired (258A:0199): Feature reads briefly pause LED scan (visible single blink).
+    // - 2.4G wireless (3554:FA09): 0x44 flash bursts share the half-duplex RF link with
+    //   keystrokes and can drop key-up packets (causing disconnects / stuck repeating keys).
+    // On warm polls of an already-verified keyboard, check OS device presence only (0 USB/RF packets).
+    if (!forceRescan) {
         KeyboardSnapshot cached;
-        if (LastKnownSnapshot(cached) && cached.connected && cached.isWired) {
-            UniqueHandle h = hid::OpenSync(_cachedWiredPath);
-            if (h.Valid()) return cached;
-            _cachedWiredPath.clear();
-            _hasCachedWiredIdentity = false;
+        if (LastKnownSnapshot(cached) && cached.connected) {
+            if (cached.isWired && !_cachedWiredPath.empty() && _hasCachedWiredIdentity) {
+                UniqueHandle h = hid::OpenSync(_cachedWiredPath);
+                if (h.Valid()) return cached;
+                _cachedWiredPath.clear();
+                _hasCachedWiredIdentity = false;
+            } else if (!cached.isWired && !cached.isBluetooth && !_cachedWirelessPath.empty() &&
+                       _hasCachedWirelessIdentity) {
+                if (!IsWiredDevicePresent()) {
+                    UniqueHandle h = hid::OpenOverlapped(_cachedWirelessPath);
+                    if (h.Valid()) return cached;
+                    _cachedWirelessPath.clear();
+                    _hasCachedWirelessIdentity = false;
+                }
+            }
         }
     }
 
@@ -852,10 +877,12 @@ KeyboardSnapshot ByKeyboardClient::ReadSnapshot(bool forceRescan, bool respectUs
         std::memcpy(_cachedCfg.data(), cfgVec.data(), kLedConfigLen);
         _hasCachedCfg = true;
 
-        if (!_hasCachedPal || _cachedPalLen != kPaletteLen || forceRescan) {
+        // Only read the 35-packet 490B palette on explicit rescan (e.g. --probe / F5);
+        // ApplyLighting reads it lazily before color writes to avoid unnecessary RF bursts.
+        if (forceRescan) {
             Sleep(100);
             std::vector<uint8_t> palVec;
-            if (ReadBlockLocked(sess.handle.Get(), kCmdReadPalette, palVec, kPaletteLen, forceRescan ? 3 : 2) &&
+            if (ReadBlockLocked(sess.handle.Get(), kCmdReadPalette, palVec, kPaletteLen, 3) &&
                 ValidatePalette(palVec, false)) {
                 std::memcpy(_cachedPal.data(), palVec.data(), kPaletteLen);
                 _cachedPalLen = kPaletteLen;

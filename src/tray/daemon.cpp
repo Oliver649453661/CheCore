@@ -229,6 +229,7 @@ void TrayDaemon::ToggleOrOpenPanel(bool forceOpen) {
 
     POINT pt = {};
     GetCursorPos(&pt);
+    SetForegroundWindow(_hwnd);
     wchar_t args[160];
     std::swprintf(args, 160, L"--panel --anchor-x %ld --anchor-y %ld", (long)pt.x, (long)pt.y);
     DWORD childPid = SpawnOneShotHelper(args, false, 0, &_panelProcess);
@@ -237,7 +238,6 @@ void TrayDaemon::ToggleOrOpenPanel(bool forceOpen) {
 
 void TrayDaemon::ShowContextMenu() {
     _config = AppConfig::Load();
-    UpdateTrayIconAndTip(false);
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
 
@@ -411,13 +411,15 @@ LRESULT TrayDaemon::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     switch (msg) {
-        case WM_APP_TRAY:
-            if (lp == WM_LBUTTONUP) {
+        case WM_APP_TRAY: {
+            const UINT ev = LOWORD(lp);
+            if (ev == WM_LBUTTONUP) {
                 ToggleOrOpenPanel(false);
-            } else if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) {
+            } else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
                 ShowContextMenu();
             }
             return 0;
+        }
 
         case WM_APP_MOUSE_POLL_DONE: {
             {
@@ -565,6 +567,19 @@ int TrayDaemon::Run() {
     _hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"CheCore", WS_POPUP,
                             0, 0, 0, 0, nullptr, nullptr, wc.hInstance, this);
     if (!_hwnd) return 1;
+
+    // Allow Medium-IL Explorer / panel helpers to deliver tray & sync messages to an elevated daemon.
+    if (HMODULE u32 = GetModuleHandleW(L"user32.dll")) {
+        using ChangeFilterFn = BOOL(WINAPI*)(HWND, UINT, DWORD, PCHANGEFILTERSTRUCT);
+        auto pFilter = reinterpret_cast<ChangeFilterFn>(
+            reinterpret_cast<void*>(GetProcAddress(u32, "ChangeWindowMessageFilterEx")));
+        if (pFilter) {
+            constexpr DWORD kAllow = 1; // MSGFLT_ALLOW
+            pFilter(_hwnd, WM_APP_TRAY, kAllow, nullptr);
+            pFilter(_hwnd, WM_APP_SYNC_FROM_PANEL, kAllow, nullptr);
+            if (_msgTaskbarCreated != 0) pFilter(_hwnd, _msgTaskbarCreated, kAllow, nullptr);
+        }
+    }
 
     _shm.SetDaemon(_hwnd, _isAdmin);
 
