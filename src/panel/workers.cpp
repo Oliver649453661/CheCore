@@ -255,9 +255,7 @@ void D2dPanelApp::MouseWorkerLoop() {
             _shm.WriteKeyboard(kb);
             PostUi([this, kb = std::move(kb), kbGenBefore, forceKb]() mutable {
                 if (forceKb) RefreshFinished(2);
-                if (_kbWriteGen.load() != kbGenBefore) return;
-                _lastKbSyncTick = GetTickCount64();
-                if (KeyboardVisualEquals(_snap.keyboard, kb)) return;
+                if (_kbWriteGen.load() != kbGenBefore || KeyboardVisualEquals(_snap.keyboard, kb)) return;
                 _snap.keyboard = std::move(kb);
                 SyncLiveSlidersFromState();
                 NotifyDaemonSync();
@@ -368,12 +366,10 @@ void D2dPanelApp::SendLighting(const LightingRequest& req, const std::string& la
         if (hasFreshKb) {
             kbChanged = !KeyboardVisualEquals(_snap.keyboard, freshKb);
             _snap.keyboard = std::move(freshKb);
-            _lastKbSyncTick = GetTickCount64();
         } else if (res.kbAttempted && res.kbOk) {
             kbChanged = !_snap.keyboard.connected || _snap.keyboard.asleep;
             _snap.keyboard.connected = true;
             _snap.keyboard.asleep = false;
-            _lastKbSyncTick = GetTickCount64();
         }
         _footerStatus = Utf8ToWide(res.BuildStatusSummary(label));
         _footerTone = res.AllSucceeded() ? 1 : ((!res.mbAttempted || res.mbOk) ? 2 : 3);
@@ -429,10 +425,7 @@ void D2dPanelApp::ApplyKeyboardSettings(int sleepMinutes, bool knobLightingMode,
         }
         PostUi([this, ok, err, label, gen, kb = std::move(kb)]() mutable {
             if (_kbWriteGen.load() != gen) return;
-            if (kb.lastError != "键盘总线忙") {
-                _snap.keyboard = std::move(kb);
-                _lastKbSyncTick = GetTickCount64();
-            }
+            if (kb.lastError != "键盘总线忙") _snap.keyboard = std::move(kb);
             _footerStatus = Utf8ToWide(ok ? label : err.empty() ? "键盘未响应" : err);
             _footerTone = ok ? 1 : 3;
             if (_page == Page::Keyboard)

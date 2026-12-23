@@ -341,7 +341,6 @@ int D2dPanelApp::RunInteractive() {
     }
     _shm.OpenOrCreate(false);
     if (!_shm.ReadIntoSnapshot(_snap)) _snap.isAdmin = IsAdministrator();
-    if (_snap.keyboard.connected) _lastKbSyncTick = GetTickCount64();
     bool autoStartCached = false;
     {
         SharedSnapshotShm cur = {};

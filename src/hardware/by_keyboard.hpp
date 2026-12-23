@@ -66,8 +66,10 @@ private:
     bool AcquireWiredSession(bool forceRescan, HidSession& out);
     bool AcquireWirelessSession(bool forceRescan, HidSession& out);
     bool AcquireSession(bool forceRescan, HidSession& out, bool& receiverFound);
+    bool EnsureWirelessB87Locked(HANDLE h, std::string& err);
     void SyncTransportCache(bool isWired);
     void StoreLastSnapshot(const KeyboardSnapshot& snap);
+    KeyboardSnapshot BuildAndStoreSnapshot(bool isWired, std::span<const uint8_t> cfg);
     bool QueryIdentityLocked(HANDLE h, KeyboardIdentity& out);
     bool QueryLinkOnlineLocked(HANDLE h, bool& online);
     bool ReadBlockLocked(HANDLE h, uint8_t readCmd, std::vector<uint8_t>& out, size_t expectedLen,
@@ -90,8 +92,6 @@ private:
     bool _hasLastSnapshot = false;
 
     bool _cachedTransportWired = false;
-    std::array<uint8_t, kLedConfigLen> _cachedCfg{};
-    bool _hasCachedCfg = false;
     std::array<uint8_t, kWiredPaletteLen> _cachedPal{};
     size_t _cachedPalLen = 0;
     bool _hasCachedPal = false;

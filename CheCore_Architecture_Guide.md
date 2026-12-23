@@ -38,7 +38,7 @@ CheCore 是一个 C++20 单文件 Windows 程序。默认入口运行托盘，�
 
 - `src/hardware/platform_info.cpp` 仅在面板初始化和显式探测时通过 [GetSystemFirmwareTable](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemfirmwaretable) 读取 SMBIOS。按 [DMTF SMBIOS 规范](https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.8.0.pdf) 解析类型 2、4、17。只保留用于显示的主板标识、CPU 简称、内存条数、容量和厂商信息。混插或容量未知时省略不确定的字段。
 - `src/hardware/hidpp_mouse.cpp` 仅在候选接口上查询 [HID++ 0x0003 设备信息](https://openlogi.org/hidpp/features/x0003-device-information)。首次连接或重探时检查无线 `4093` 与有线 `C094`，版本 2 起读取扩展编号。初代 GPX 的 0、1、2、3 分别映射黑、白、洋红、红，其他编号回退到轮廓。`C547` 只代表接收器。映射结果随连接缓存，断开时失效。单机 ID 和序列号不进入日志、配置或共享快照。
-- `src/hardware/by_keyboard.cpp` 通过 `0x05` 只读身份查询确认 `3554:FA09` 后端为 `03-00-00-00-01-54`（`ilovbee B87`），未通过校验或休眠未知时退回轮廓且禁止写入。
+- `src/hardware/by_keyboard.cpp` 通过 2.4G `0x05` 或有线 `0x82` 只读身份查询确认型号指纹为 `03-00-00-00-01-54`（`ilovbee B87`），未通过校验或休眠未知时退回轮廓且禁止写入。
 - `src/core/snapshot.cpp` 在共享内存中传递鼠标系列、扩展编号与键盘状态。旧版本映射因版本号不同自动隔离，不互相踩写。读取外观信息不决定硬件访问权限或总线参数。
 - 灯光页的插槽布局为示意。主板灯和内存灯分别计算开关、同步与独立色值，循环和波浪效果使用渐变示意。温度和 RPM 来自硬件快照，真实面板不会回填示例值。
 
@@ -53,7 +53,7 @@ CheCore 是一个 C++20 单文件 Windows 程序。默认入口运行托盘，�
 | `src/hardware/`、`src/tray/` | 各硬件接口、托盘消息循环和图标绘制 |
 | `src/panel/app.hpp`、`src/panel/app.cpp` | 面板状态、几何测量、动画、分块绘制、局部更新、滚动和窗口呈现 |
 | `src/panel/layout.hpp` | 布局尺寸、深浅调色板、预设、计时器和页面标识 |
-| `src/panel/pages.cpp` | 固定标题和底栏、鼠标页、风扇通道、曲线抽屉、灯光与确认框 |
+| `src/panel/pages.cpp` | 固定标题和底栏、鼠标页、键盘页、风扇通道、曲线抽屉、灯光与确认框 |
 | `src/panel/painter.hpp`、`src/panel/widgets.cpp` | 绘图上下文、文本、分段选择、开关、输入框、滑块和色块 |
 | `src/panel/icons.hpp`、`src/panel/art.cpp` | 24 单位图标与 100 单位设备插图，几何资源在工厂生命周期内复用 |
 | `src/panel/graphics.cpp` | 图形库动态加载、DWM 背景、DIB、字形与文本缓存、光标、WIC 导出 |
@@ -71,7 +71,7 @@ CheCore 是一个 C++20 单文件 Windows 程序。默认入口运行托盘，�
 
 ### 操作与反馈
 
-进入散热页时立即读取主板，随后按 `PollIntervalSeconds` 轮询。灯光页以 15 秒间隔检查主板，鼠标页停止周期主板查询。面板中的鼠标刷新周期为 15 秒。手动刷新会强制重新检测两组设备。
+进入散热页时立即读取主板，随后按 `PollIntervalSeconds` 轮询。灯光页以 15 秒间隔检查主板，鼠标页与键盘页停止周期主板查询。面板打开时直接复用共享快照中的键盘状态，已在线键盘不发送 USB/2.4G 读包，仅在拔线切换、休眠唤醒、主动改灯/改设置或按 `F5` 手动刷新时通信。
 
 主板与鼠标分别通过事件唤醒独立工作线程，空闲时不做定时空转。连续 DPI 请求只合并相邻操作，普通灯效预览也可合并。显式写入闪存的请求保留确认时的内容。风扇改动和面板回报率先提供即时反馈，硬件确认成功后再保存。早期轮询结果不能覆盖较新的编辑。主板线程结束前必须在原线程调用 `ShutdownWmi()`。
 
@@ -88,7 +88,7 @@ CheCore 是一个 C++20 单文件 Windows 程序。默认入口运行托盘，�
 
 ```powershell
 .\scripts\generate-icon.ps1          # 生成 512 px PNG 和九档 ICO
-.\scripts\check.ps1 -UpdatePreviews  # 构建并检查，刷新仓库中的九张示例图
+.\scripts\check.ps1 -UpdatePreviews  # 构建并检查，刷新仓库中的十一张示例图
 .\scripts\check.ps1 -SkipBuild       # 对已有 EXE 和测试程序重新检查
 .\scripts\benchmark.ps1 -Baseline 'D:\path\to\previous\CheCore.exe' -Rounds 9
 ```
