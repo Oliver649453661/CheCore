@@ -671,6 +671,17 @@ bool ByKeyboardClient::ReadBluetoothBattery(KeyboardSnapshot& out) {
     return found;
 }
 
+bool ByKeyboardClient::IsWiredDevicePresent() {
+    auto wiredList = hid::EnumerateByVid(kWiredVid);
+    for (const auto& d : wiredList) {
+        if (d.productId == kWiredPid && d.usagePage == 0xFF00 && d.usage == 0x01 &&
+            d.featureReportLength == kWiredFeatureLen) {
+            return true;
+        }
+    }
+    return false;
+}
+
 KeyboardSnapshot ByKeyboardClient::ReadSnapshot(bool forceRescan, bool respectUserIdle) {
     // Do not send 2.4G radio packets while the user is away: queries reset the
     // keyboard's wireless sleep timer. Preserve the last snapshot verbatim without
@@ -689,6 +700,19 @@ KeyboardSnapshot ByKeyboardClient::ReadSnapshot(bool forceRescan, bool respectUs
         }
         snap.lastError = "键盘总线忙";
         return snap;
+    }
+
+    // SinoWealth wired HID Feature reads briefly pause LED scanning on the MCU
+    // (visible single blink). On warm polls of an already-verified wired board,
+    // verify USB presence via OS handle open only (zero USB packets, zero blink).
+    if (!forceRescan && !_cachedWiredPath.empty() && _hasCachedWiredIdentity) {
+        KeyboardSnapshot cached;
+        if (LastKnownSnapshot(cached) && cached.connected && cached.isWired) {
+            UniqueHandle h = hid::OpenSync(_cachedWiredPath);
+            if (h.Valid()) return cached;
+            _cachedWiredPath.clear();
+            _hasCachedWiredIdentity = false;
+        }
     }
 
     HidSession sess;
@@ -721,7 +745,9 @@ KeyboardSnapshot ByKeyboardClient::ReadSnapshot(bool forceRescan, bool respectUs
             _cachedCfg = cfg;
             _hasCachedCfg = true;
 
-            if (!_hasCachedPal || _cachedPalLen != kWiredPaletteLen || forceRescan) {
+            // Only read the 512B wired palette on explicit rescan (e.g. --probe / F5);
+            // ApplyLighting reads it lazily before color writes to avoid unnecessary MCU reads.
+            if (forceRescan) {
                 std::array<uint8_t, kWiredPaletteLen> pal{};
                 if (WiredReadValidatedPalette(sess.handle.Get(), pal, 3)) {
                     _cachedPal = pal;

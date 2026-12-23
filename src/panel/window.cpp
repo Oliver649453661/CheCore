@@ -260,11 +260,19 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (wp == kTimerMousePoll) {
-            if (_page == Page::Keyboard)
-                _kbRefreshPending = true;
-            else
+            if (_page == Page::Keyboard) {
+                if (!_snap.keyboard.connected || _snap.keyboard.isBluetooth) {
+                    _kbRefreshPending = true;
+                    SetEvent(_mouseQSignal.Get());
+                } else if (_snap.keyboard.isWired && !ByKeyboardClient::IsWiredDevicePresent()) {
+                    _kbForceRescan = true;
+                    _kbRefreshPending = true;
+                    SetEvent(_mouseQSignal.Get());
+                }
+            } else {
                 _mouseRefreshPending = true;
-            SetEvent(_mouseQSignal.Get());
+                SetEvent(_mouseQSignal.Get());
+            }
             return 0;
         }
         if (wp == kTimerCaret) {
@@ -333,6 +341,7 @@ int D2dPanelApp::RunInteractive() {
     }
     _shm.OpenOrCreate(false);
     if (!_shm.ReadIntoSnapshot(_snap)) _snap.isAdmin = IsAdministrator();
+    if (_snap.keyboard.connected) _lastKbSyncTick = GetTickCount64();
     bool autoStartCached = false;
     {
         SharedSnapshotShm cur = {};
@@ -401,13 +410,13 @@ int D2dPanelApp::RunInteractive() {
     UpdateWindow(_hwnd);
     SetForegroundWindow(_hwnd);
 
-    // Hydrate both USB HID peripherals immediately on open; defer motherboard WMI until needed.
+    // Mouse is the initial page. Keyboard state hydrates from shared memory on open
+    // without touching USB HID (wired Feature reads cause a visible LED blink on B87).
     if (!StartWorkers()) {
         ClosePanel();
         return 1;
     }
     _mouseRefreshPending = true;
-    _kbRefreshPending = true;
     SetEvent(_mouseQSignal.Get());
 
     if (!autoStartCached) {

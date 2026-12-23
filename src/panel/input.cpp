@@ -27,8 +27,12 @@ void D2dPanelApp::SelectPage(Page page) {
                      nullptr);
         }
         if (!_demo && (page == Page::Keyboard || page == Page::Lighting)) {
-            const ULONGLONG now = GetTickCount64();
-            if (!_snap.keyboard.connected || _lastKbSyncTick == 0 || (now - _lastKbSyncTick) > 4000) {
+            bool needKbPoll = !_snap.keyboard.connected || _snap.keyboard.isBluetooth;
+            if (!needKbPoll && _snap.keyboard.isWired && !ByKeyboardClient::IsWiredDevicePresent()) {
+                needKbPoll = true;
+                _kbForceRescan = true;
+            }
+            if (needKbPoll) {
                 _kbRefreshPending = true;
                 SetEvent(_mouseQSignal.Get());
             }

@@ -49,6 +49,7 @@ public:
                                    bool enabled, const std::string& modeName, uint8_t r, uint8_t g, uint8_t b,
                                    int brightnessPercent, int speed1to5, bool& paletteChanged);
 
+    static bool IsWiredDevicePresent();
     KeyboardSnapshot ReadSnapshot(bool forceRescan = false, bool respectUserIdle = false);
     bool LastKnownSnapshot(KeyboardSnapshot& out) const;
     bool ApplyLighting(bool enabled, const std::string& modeName, uint8_t r, uint8_t g, uint8_t b,
