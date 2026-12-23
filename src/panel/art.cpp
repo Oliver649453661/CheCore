@@ -218,7 +218,7 @@ void D2dPanelApp::Painter::KeyboardArt(float cx, float cy) {
     const Color glow = lit ? p.lights.keyboard : 0xFF979FB1;
 
     // Slight isometric tilt matching LightArt, keeping the full TKL footprint crisp inside the hero.
-    Transform pose(rt, Matrix3x2F::Translation(-50, -44) * Matrix3x2F(1.06f, -0.115f, 0.085f, 0.96f, cx - 2, cy + 2));
+    Transform pose(rt, Matrix3x2F::Translation(-50, -43) * Matrix3x2F(1.06f, -0.115f, 0.085f, 0.96f, cx - 2, cy + 2));
 
     auto& g = *app._iconCache;
     constexpr Glyph rows[6] = {Glyph::KbRow0, Glyph::KbRow1, Glyph::KbRow2,
@@ -226,81 +226,125 @@ void D2dPanelApp::Painter::KeyboardArt(float cx, float cy) {
 
     if (!known) {
         // Offline or unverified receiver: show clean architectural outline only.
-        auto body = D2D1::RoundedRect({1.5f, 20.5f, 98.5f, 64.5f}, 3.6f, 3.6f);
+        auto body = D2D1::RoundedRect({1.5f, 19.5f, 98.5f, 64.0f}, 3.6f, 3.6f);
         rt->FillRoundedRectangle(body, Ink(Alpha(p.chassis, 145)));
         rt->DrawRoundedRectangle(body, Ink(p.secondary), 1.45f);
         for (auto r : rows)
             if (auto* path = g[r]) rt->DrawGeometry(path, Ink(Alpha(p.muted, 155)), 0.7f);
-        Dot(91.4f, 27.0f, 3.0f, p.secondary, 1.1f);
+        Dot(91.4f, 26.8f, 3.0f, p.secondary, 1.1f);
         return;
     }
 
     // Soft drop shadow
     for (int i = 4; i >= 1; --i) {
-        auto sh = D2D1::RoundedRect({1.5f + i * 0.6f, 22.0f + i * 1.15f, 98.5f + i * 0.6f, 65.5f + i * 1.15f},
+        auto sh = D2D1::RoundedRect({1.5f + i * 0.6f, 21.5f + i * 1.15f, 98.5f + i * 0.6f, 65.2f + i * 1.15f},
                                     4.0f, 4.0f);
         rt->FillRoundedRectangle(sh, Ink(app._isDark ? 0x1A080C0B : 0x0E12201A));
     }
 
-    // Two-tone ilovbee B87 "Bee Forest" shell: deep forest-green lower chassis + crisp snow-white top bezel.
-    rt->FillRoundedRectangle(D2D1::RoundedRect({1.5f, 23.0f, 98.5f, 66.2f}, 3.8f, 3.8f), Ink(0xFF1D4533));
-    auto topCase = D2D1::RoundedRect({1.2f, 20.2f, 98.8f, 63.4f}, 3.6f, 3.6f);
-    rt->FillRoundedRectangle(topCase, Ink(0xFFF3F6F9));
-    rt->DrawRoundedRectangle(topCase, Ink(0xFF8C9AAD), 0.75f);
+    // All-white ilovbee B87 matte shell with subtle warm-gray lower bevel depth.
+    rt->FillRoundedRectangle(D2D1::RoundedRect({1.5f, 21.8f, 98.5f, 65.4f}, 3.8f, 3.8f), Ink(0xFFCDD4DD));
+    auto topCase = D2D1::RoundedRect({1.2f, 19.2f, 98.8f, 63.0f}, 3.6f, 3.6f);
+    rt->FillRoundedRectangle(topCase, Ink(0xFFF3F5F7));
+    rt->DrawRoundedRectangle(topCase, Ink(0xFFA7B1BE), 0.75f);
 
-    // Key-well plate & under-keycap RGB glow
-    auto plate = D2D1::RoundedRect({4.0f, 23.4f, 95.6f, 60.8f}, 1.8f, 1.8f);
-    rt->FillRoundedRectangle(plate, Ink(0xFF141D1A));
-    if (lit) {
-        if (auto* spectrum = app._brushes.spectrum; p.lights.keyboardSpectrum && spectrum) {
-            spectrum->SetStartPoint({4.0f, 42.0f});
-            spectrum->SetEndPoint({95.6f, 42.0f});
-            spectrum->SetOpacity(0.78f);
-            rt->FillRoundedRectangle(plate, spectrum);
-            spectrum->SetOpacity(1.0f);
-        } else {
-            rt->FillRoundedRectangle(plate, Ink(Alpha(glow, 175)));
+    // Top-left "ilovbee" micro-badge above ESC
+    rt->FillRoundedRectangle(D2D1::RoundedRect({4.9f, 20.95f, 10.2f, 22.55f}, 0.75f, 0.75f), Ink(0xFF919AA4));
+    Line(5.65f, 21.75f, 9.45f, 21.75f, 0xFF282E35, 0.55f);
+
+    // Separate recessed key-wells on the solid white deck so bezel bridges stay crisp white
+    // and south-facing RGB light never leaks across the solid bezel or status-bar region.
+    const Color wellBase = lit ? 0xFFE8ECEF : 0xFFD9E0E7;
+    auto drawWell = [&](float l, float top, float r, float bot) {
+        auto rect = D2D1::RoundedRect({l, top, r, bot}, 1.3f, 1.3f);
+        rt->FillRoundedRectangle(rect, Ink(wellBase));
+        if (lit) {
+            if (auto* spectrum = app._brushes.spectrum; p.lights.keyboardSpectrum && spectrum) {
+                spectrum->SetStartPoint({4.5f, 42.0f});
+                spectrum->SetEndPoint({94.5f, 42.0f});
+                spectrum->SetOpacity(0.32f);
+                rt->FillRoundedRectangle(rect, spectrum);
+                spectrum->SetOpacity(1.0f);
+            } else {
+                rt->FillRoundedRectangle(rect, Ink(Alpha(glow, 78)));
+            }
         }
-    }
+    };
+    drawWell(4.5f, 23.8f, 76.2f, 30.4f);  // Esc..F12..CAL well
+    drawWell(78.8f, 23.8f, 88.8f, 30.4f); // PS, SL well
+    drawWell(4.5f, 30.9f, 76.2f, 60.9f);  // Main 5-row alpha + modifiers well
+    drawWell(78.8f, 30.9f, 93.7f, 43.2f); // INS/HM/PU + DEL/END/PD well
+    drawWell(83.6f, 48.6f, 88.9f, 55.0f); // Up arrow well
+    drawWell(78.8f, 54.5f, 93.7f, 60.9f); // Left, Down, Right arrows well
 
-    // Left edge RGB side light bar
-    if (lit && p.lights.keyboardSpectrum && app._brushes.spectrum) {
-        auto* spectrum = app._brushes.spectrum;
-        spectrum->SetStartPoint({2.6f, 25.5f});
-        spectrum->SetEndPoint({2.6f, 58.5f});
-        rt->DrawLine({2.6f, 25.5f}, {2.6f, 58.5f}, spectrum, 1.45f, app._roundStroke);
-    } else {
-        Line(2.6f, 25.5f, 2.6f, 58.5f, lit ? glow : 0xFFA6B2C0, 1.45f);
-    }
+    // Recessed horizontal diffuser bar & right-side charging/status LED above the arrow cluster
+    auto bar = D2D1::RoundedRect({79.4f, 44.6f, 93.0f, 46.6f}, 0.9f, 0.9f);
+    rt->FillRoundedRectangle(bar, Ink(0xFFD2D9E1));
+    rt->DrawRoundedRectangle(bar, Ink(0xFFA6B1BD), 0.38f);
+    const Color statusLed = kb.connected ? 0xFF22C55E : kb.asleep ? 0xFFF59E0B : 0xFF97A1AD;
+    if (kb.connected) Dot(91.3f, 45.6f, 1.4f, Alpha(statusLed, 80));
+    rt->FillRoundedRectangle(D2D1::RoundedRect({90.55f, 45.0f, 92.05f, 46.2f}, 0.3f, 0.3f), Ink(statusLed));
 
-    // Bee Forest vertical green gradient keycaps (top snow-mint -> bottom deep forest moss).
-    constexpr Color keyFill[6] = {0xFFE7F3EC, 0xFFBBE0CB, 0xFF7EB899, 0xFF4B8E6C, 0xFF2B6348, 0xFF1A4330};
-    constexpr Color keyEdge[6] = {0xFFB5CEC0, 0xFF89B49C, 0xFF548D6F, 0xFF2E664A, 0xFF1A422F, 0xFF0E291D};
+    // Bee Forest ("蜂林侧刻") misty sage-to-deep-pine keycaps with authentic south-facing
+    // under-keycap glow & side-print shine-through along the bottom rim of every key row.
+    constexpr Color keyFill[6] = {0xFFDCEAE2, 0xFFA4C0B4, 0xFF89AA9E, 0xFF6F9287, 0xFF587C72, 0xFF486A62};
+    constexpr Color keySkirt[6] = {0xFF9EB3A9, 0xFF738F84, 0xFF5C7C71, 0xFF496A60, 0xFF37574E, 0xFF2C4740};
     for (int i = 0; i < 6; ++i) {
         auto* path = g[rows[i]];
         if (!path) continue;
-        // Subtle south-edge side-print glow when backlit
         if (lit) {
-            Transform south(rt, Matrix3x2F::Translation(0.0f, 0.55f));
-            rt->FillGeometry(path, Ink(Alpha(glow, 128)));
+            auto* spectrum = app._brushes.spectrum;
+            const bool multi = p.lights.keyboardSpectrum && spectrum != nullptr;
+            // 1. Soft south-facing light bloom onto the white switch plate right under each keycap
+            {
+                Transform bloom(rt, Matrix3x2F::Translation(0.0f, 1.25f));
+                if (multi) {
+                    spectrum->SetStartPoint({4.5f, 42.0f});
+                    spectrum->SetEndPoint({94.5f, 42.0f});
+                    spectrum->SetOpacity(0.72f);
+                    rt->FillGeometry(path, spectrum);
+                    spectrum->SetOpacity(1.0f);
+                } else {
+                    rt->FillGeometry(path, Ink(Alpha(glow, 175)));
+                }
+            }
+            // 2. Bright LED core + south-edge side-print glow directly along the bottom rim
+            {
+                Transform core(rt, Matrix3x2F::Translation(0.0f, 0.82f));
+                if (multi) {
+                    spectrum->SetStartPoint({4.5f, 42.0f});
+                    spectrum->SetEndPoint({94.5f, 42.0f});
+                    rt->FillGeometry(path, spectrum);
+                    rt->DrawGeometry(path, spectrum, 0.58f);
+                } else {
+                    rt->FillGeometry(path, Ink(Alpha(glow, 255)));
+                    rt->DrawGeometry(path, Ink(Alpha(0xFFFFFFFF, 135)), 0.42f);
+                }
+            }
         }
+        // 3. Keycap front/south skirt depth
+        {
+            Transform skirt(rt, Matrix3x2F::Translation(0.0f, 0.32f));
+            rt->FillGeometry(path, Ink(keySkirt[i]));
+        }
+        // 4. Opaque matte keycap top face
         rt->FillGeometry(path, Ink(keyFill[i]));
-        rt->DrawGeometry(path, Ink(keyEdge[i]), 0.42f);
+        rt->DrawGeometry(path, Ink(Alpha(keySkirt[i], 210)), 0.36f);
     }
 
-    // Top-right CNC silver metallic rotary knob
-    const float kx = 91.2f, ky = 26.9f;
-    Dot(kx + 0.4f, ky + 1.0f, 3.25f, 0xFF2B3532);
-    Dot(kx, ky, 3.15f, 0xFF7E8A99);
+    // Top-right CNC rotary knob: bright silver chamfered outer ring + dark matte slate-green center cap.
+    const float kx = 91.15f, ky = 26.75f;
+    Dot(kx + 0.35f, ky + 0.85f, 2.85f, 0xFF9EA8B4);
     if (auto* metal = app._brushes.ceramic) {
-        metal->SetStartPoint({kx - 2.6f, ky - 2.6f});
-        metal->SetEndPoint({kx + 2.6f, ky + 2.6f});
-        rt->FillEllipse(D2D1::Ellipse({kx, ky}, 2.65f, 2.65f), metal);
+        metal->SetStartPoint({kx - 2.75f, ky - 2.75f});
+        metal->SetEndPoint({kx + 2.75f, ky + 2.75f});
+        rt->FillEllipse(D2D1::Ellipse({kx, ky}, 2.75f, 2.75f), metal);
     } else {
-        Dot(kx, ky, 2.65f, 0xFFE6EBF3);
+        Dot(kx, ky, 2.75f, 0xFFE8EDF3);
     }
-    Dot(kx, ky, 2.65f, 0xFF6B7787, 0.45f);
-    Dot(kx, ky, 1.35f, 0x606B7787, 0.45f);
+    Dot(kx, ky, 2.75f, 0xFF7B8694, 0.42f);
+    Dot(kx, ky, 2.0f, 0xFF475752);
+    Dot(kx, ky, 2.0f, 0x80DDE5EC, 0.32f);
 }
 
 void D2dPanelApp::Painter::Hero() {

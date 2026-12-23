@@ -499,37 +499,40 @@ struct IconGeometryCache {
             p.Line(13, 61.5f, 59, 61.5f);
             break;
         // ilovbee B87 TKL keycap rows grouped by gradient shade (100x100 space, centered around y=44).
+        // Matches physical B87 layout: Esc + F1..F12 + CAL + PS/SL + knob, 60% main block (3 mods right of Space),
+        // nav 2x3 cluster above the recessed status bar, and inverted-T arrows.
         case KbRow0: {
-            constexpr float u = 4.75f, g = 0.65f, y0 = 24.5f, h = 4.9f;
+            constexpr float u = 4.75f, g = 0.65f, y0 = 24.4f, h = 4.5f;
             auto key = [&](float x0, float w) { p.Rect(x0, y0, w - g, h, 0.7f); };
             key(5.0f, u); // Esc
-            for (int k = 0; k < 4; ++k) key(5.0f + (1.5f + k) * u, u);       // F1..F4
-            for (int k = 0; k < 4; ++k) key(5.0f + (6.0f + k) * u, u);       // F5..F8
-            for (int k = 0; k < 4; ++k) key(5.0f + (10.5f + k) * u, u);      // F9..F12
-            // Nav top left 2 keys (top-right slot holds the CNC metal knob)
-            key(79.2f, u);
-            key(79.2f + u, u);
+            for (int k = 0; k < 4; ++k) key(5.0f + (1.25f + k) * u, u);  // F1..F4
+            for (int k = 0; k < 4; ++k) key(5.0f + (5.50f + k) * u, u);  // F5..F8
+            for (int k = 0; k < 4; ++k) key(5.0f + (9.75f + k) * u, u);  // F9..F12
+            key(5.0f + 14.0f * u, u);                                     // CAL (flush with right edge of main block)
+            // Nav top 2 keys (PS, SL); 3rd slot holds the CNC rotary knob
+            key(79.4f, u);
+            key(79.4f + u, u);
             break;
         }
         case KbRow1: {
-            constexpr float u = 4.75f, g = 0.65f, y0 = 31.6f, h = 4.9f;
+            constexpr float u = 4.75f, g = 0.65f, y0 = 31.4f, h = 4.5f;
             auto key = [&](float x0, float w) { p.Rect(x0, y0, w - g, h, 0.7f); };
             for (int k = 0; k < 13; ++k) key(5.0f + k * u, u);
             key(5.0f + 13 * u, 2.0f * u); // Backspace
-            for (int k = 0; k < 3; ++k) key(79.2f + k * u, u);
+            for (int k = 0; k < 3; ++k) key(79.4f + k * u, u); // INS, HM, PU
             break;
         }
         case KbRow2: {
-            constexpr float u = 4.75f, g = 0.65f, y0 = 37.4f, h = 4.9f;
+            constexpr float u = 4.75f, g = 0.65f, y0 = 37.3f, h = 4.5f;
             auto key = [&](float x0, float w) { p.Rect(x0, y0, w - g, h, 0.7f); };
             key(5.0f, 1.5f * u); // Tab
             for (int k = 0; k < 12; ++k) key(5.0f + (1.5f + k) * u, u);
             key(5.0f + 13.5f * u, 1.5f * u); // Backslash
-            for (int k = 0; k < 3; ++k) key(79.2f + k * u, u);
+            for (int k = 0; k < 3; ++k) key(79.4f + k * u, u); // DEL, END, PD
             break;
         }
         case KbRow3: {
-            constexpr float u = 4.75f, g = 0.65f, y0 = 43.2f, h = 4.9f;
+            constexpr float u = 4.75f, g = 0.65f, y0 = 43.2f, h = 4.5f;
             auto key = [&](float x0, float w) { p.Rect(x0, y0, w - g, h, 0.7f); };
             key(5.0f, 1.75f * u); // Caps
             for (int k = 0; k < 11; ++k) key(5.0f + (1.75f + k) * u, u);
@@ -537,23 +540,24 @@ struct IconGeometryCache {
             break;
         }
         case KbRow4: {
-            constexpr float u = 4.75f, g = 0.65f, y0 = 49.0f, h = 4.9f;
+            constexpr float u = 4.75f, g = 0.65f, y0 = 49.1f, h = 4.5f;
             auto key = [&](float x0, float w) { p.Rect(x0, y0, w - g, h, 0.7f); };
             key(5.0f, 2.25f * u); // LShift
             for (int k = 0; k < 10; ++k) key(5.0f + (2.25f + k) * u, u);
             key(5.0f + 12.25f * u, 2.75f * u); // RShift
-            key(79.2f + u, u);                 // Up arrow
+            key(79.4f + u, u);                 // Up arrow
             break;
         }
         case KbRow5: {
-            constexpr float u = 4.75f, g = 0.65f, y0 = 54.8f, h = 4.9f;
+            constexpr float u = 4.75f, g = 0.65f, y0 = 55.0f, h = 4.5f;
             auto key = [&](float x0, float w) { p.Rect(x0, y0, w - g, h, 0.7f); };
             float cx = 5.0f;
-            for (float w : {1.25f, 1.25f, 1.25f, 6.25f, 1.25f, 1.25f, 1.25f, 1.25f}) {
+            // B87 bottom row: Ctrl/Win/Alt (1.25u x3) + Space (6.25u) + Alt/Fn/Ctrl (3 mods)
+            for (float w : {1.25f, 1.25f, 1.25f, 6.25f, 1.65f, 1.65f, 1.70f}) {
                 key(cx, w * u);
                 cx += w * u;
             }
-            for (int k = 0; k < 3; ++k) key(79.2f + k * u, u); // Left, Down, Right
+            for (int k = 0; k < 3; ++k) key(79.4f + k * u, u); // Left, Down, Right
             break;
         }
         case Count:
