@@ -27,8 +27,11 @@ void D2dPanelApp::SelectPage(Page page) {
                      nullptr);
         }
         if (!_demo && (page == Page::Keyboard || page == Page::Lighting)) {
-            _kbRefreshPending = true;
-            SetEvent(_mouseQSignal.Get());
+            const ULONGLONG now = GetTickCount64();
+            if (!_snap.keyboard.connected || _lastKbSyncTick == 0 || (now - _lastKbSyncTick) > 4000) {
+                _kbRefreshPending = true;
+                SetEvent(_mouseQSignal.Get());
+            }
         }
     }
     RequestPaint();
@@ -56,6 +59,22 @@ void D2dPanelApp::SetMasterLighting(bool on) {
     _config.SetLightsEnabled(on, _lastLitBrightness);
     _liveBri = _config.mbBrightness;
     if (_liveBri > 0) _lastLitBrightness = _liveBri;
+}
+
+void D2dPanelApp::DetachKeyboardFromSync() {
+    if (!_config.syncKbWithMotherboard) return;
+    _config.syncKbWithMotherboard = false;
+    _config.kbMode = (_stricmp(_config.mbMode.c_str(), "Flash") == 0) ? "Pulse" : _config.mbMode;
+    _config.kbColorHex = _config.mbColorHex;
+    const int syncedBri = _config.mbBrightness > 0
+                              ? ByKeyboardClient::HwBrightnessToPercent(
+                                    ByKeyboardClient::PercentToHwBrightness(_config.mbBrightness))
+                              : 100;
+    _config.kbBrightness = std::clamp(syncedBri, 25, 100);
+    _config.kbSpeed = std::clamp(1 + (_config.mbSpeed - 1) * 4 / 5, 1, 5);
+    if (_draggingSlider != CID_KB_BRI_SLIDER && _draggingSlider != CID_LIGHT_KB_BRI_SLIDER)
+        _liveKbBri = _config.kbBrightness;
+    if (_draggingSlider != CID_KB_SPD_SLIDER) _liveKbSpd = _config.kbSpeed;
 }
 
 void D2dPanelApp::FocusInput(ControlId id) {
@@ -118,7 +137,7 @@ void D2dPanelApp::UpdateSliderFromMouse(float dipX, bool commit) {
         if (commit) {
             const bool needMaster = _liveKbBri > 0 && !_config.lightsEnabled;
             if (needMaster) SetMasterLighting(true);
-            _config.syncKbWithMotherboard = false;
+            DetachKeyboardFromSync();
             _config.kbEnabled = _liveKbBri > 0;
             _config.kbBrightness = _liveKbBri;
             QueueConfigSave();
@@ -127,7 +146,7 @@ void D2dPanelApp::UpdateSliderFromMouse(float dipX, bool commit) {
     } else if (_draggingSlider == CID_KB_SPD_SLIDER) {
         update(_liveKbSpd, 1 + int(std::lround(ratio * 4.0f)));
         if (commit) {
-            _config.syncKbWithMotherboard = false;
+            DetachKeyboardFromSync();
             _config.kbSpeed = _liveKbSpd;
             QueueConfigSave();
             DispatchLighting(false, "键盘速度 L" + std::to_string(_liveKbSpd), false, false, true);
@@ -249,12 +268,19 @@ void D2dPanelApp::HandleClick(ControlId id) {
         DispatchLighting(false, "内存: " + std::string(kSwatchNamesU8[idx]), false, true, false);
     } else if (id == CID_LIGHT_KB_SYNC_BTN || id == CID_KB_SYNC_BTN) {
         _config.syncKbWithMotherboard = !_config.syncKbWithMotherboard;
-        if (id == CID_LIGHT_KB_SYNC_BTN && !_config.syncKbWithMotherboard && _config.kbEnabled)
-            _reveal = CID_LIGHT_KB_BRI_SLIDER;
+        if (_config.syncKbWithMotherboard) {
+            if (_config.lightsEnabled && !_config.kbEnabled) _config.kbEnabled = true;
+        } else {
+            if (_config.kbEnabled && _config.kbBrightness == 0) {
+                _config.kbBrightness = 100;
+                _liveKbBri = 100;
+            }
+            if (id == CID_LIGHT_KB_SYNC_BTN && _config.kbEnabled) _reveal = CID_LIGHT_KB_BRI_SLIDER;
+        }
         QueueConfigSave();
         DispatchLighting(false, _config.syncKbWithMotherboard ? "键盘已同步主板" : "键盘独立调色", false, false, true);
     } else if (id == CID_LIGHT_KB_ENABLE_TOGGLE || id == CID_KB_ENABLE_TOGGLE) {
-        const bool nextOn = id == CID_KB_ENABLE_TOGGLE ? !(_config.lightsEnabled && _config.kbEnabled) : !_config.kbEnabled;
+        const bool nextOn = !(_config.lightsEnabled && _config.kbEnabled);
         const bool needMaster = nextOn && !_config.lightsEnabled;
         if (needMaster) SetMasterLighting(true);
         _config.kbEnabled = nextOn;
@@ -270,7 +296,7 @@ void D2dPanelApp::HandleClick(ControlId id) {
         int idx = id - CID_KB_MODE_0;
         const bool needMaster = !_config.lightsEnabled;
         if (needMaster) SetMasterLighting(true);
-        _config.syncKbWithMotherboard = false;
+        DetachKeyboardFromSync();
         _config.kbEnabled = true;
         if (_config.kbBrightness == 0) {
             _config.kbBrightness = 100;
@@ -285,7 +311,7 @@ void D2dPanelApp::HandleClick(ControlId id) {
                                                                    : (id - CID_LIGHT_KB_SWATCH_0);
         const bool needMaster = !_config.lightsEnabled;
         if (needMaster) SetMasterLighting(true);
-        _config.syncKbWithMotherboard = false;
+        DetachKeyboardFromSync();
         _config.kbEnabled = true;
         if (_config.kbBrightness == 0) {
             _config.kbBrightness = 100;
@@ -479,6 +505,14 @@ void D2dPanelApp::MoveKeyboardFocus(int delta) {
 }
 
 void D2dPanelApp::HandleKeyDown(WPARAM vk) {
+    if (!_demo && _snap.keyboard.asleep && (_page == Page::Keyboard || _page == Page::Lighting)) {
+        const ULONGLONG now = GetTickCount64();
+        if (now - _lastKbWakeKickTick > 1500) {
+            _lastKbWakeKickTick = now;
+            _kbRefreshPending = true;
+            if (_mouseQSignal.Valid()) SetEvent(_mouseQSignal.Get());
+        }
+    }
     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     if (vk == VK_ESCAPE) {
         if (_draggingSlider != CID_NONE)

@@ -96,7 +96,7 @@ void D2dPanelApp::Painter::Footer() {
             status = ready ? L"键盘已连接" : snap.keyboard.asleep ? L"键盘休眠中" : L"键盘已离线";
         } else if (app._page == Page::Lighting) {
             const bool ram = snap.isAdmin && snap.ramRgb.available;
-            const bool kb = snap.keyboard.connected;
+            const bool kb = snap.keyboard.connected && !snap.keyboard.isBluetooth;
             ready = snap.motherboardRgb.connected || ram || kb;
             if (!ready)
                 status = L"灯光设备未连接";
@@ -239,7 +239,7 @@ void D2dPanelApp::Painter::KeyboardPage() {
     const auto& kb = app._snap.keyboard;
     const auto& c = app._config;
     const float right = x + kContentW;
-    const bool online = kb.connected;
+    const bool online = kb.connected && !kb.isBluetooth;
     const bool synced = c.syncKbWithMotherboard;
     const bool lit = c.lightsEnabled && c.kbEnabled;
 
@@ -267,7 +267,7 @@ void D2dPanelApp::Painter::KeyboardPage() {
     }
     if (record || Row(y + 180, 34)) {
         std::array<Option, 5> modes;
-        for (int i = 0; i < 5; ++i) modes[i] = {kKbModeLabelsW[i], online};
+        for (int i = 0; i < 5; ++i) modes[i] = {kKbModeLabelsW[i], online, kKbModeTipsW[i]};
         Segments(CID_KB_MODE_0, x, y + 180, kContentW, 34, modes, lit ? selectedMode : -1, app._tfBody,
                  &app._kbModeLens);
     }
@@ -286,8 +286,9 @@ void D2dPanelApp::Painter::KeyboardPage() {
                           : std::to_wstring(value) + L"%",
                  app._tfMonoSm, right - 42, top, 42, 24, p.ink, Right);
     };
+    const bool animatedMode = _stricmp(activeMode.c_str(), "Static") != 0 && _stricmp(activeMode.c_str(), "Off") != 0;
     slider(CID_KB_BRI_SLIDER, y + 264, L"亮度", activeBri, false, online);
-    slider(CID_KB_SPD_SLIDER, y + 298, L"速度", activeSpd, true, online && lit && selectedMode > 0);
+    slider(CID_KB_SPD_SLIDER, y + 298, L"速度", activeSpd, true, online && lit && animatedMode);
 
     const float sy = y + 334;
     const bool canSet = online && kb.hasSettings;
@@ -531,20 +532,22 @@ void D2dPanelApp::Painter::LightingPage() {
     const float ramExtra = (ram && c.ramEnabled && !synced) ? kRamEditH : 0;
     const float ky = ry + 68 + ramExtra;
     const auto& kb = app._snap.keyboard;
-    const bool kbOnline = kb.connected;
+    const bool kbOnline = kb.connected && !kb.isBluetooth;
     const bool kbSynced = c.syncKbWithMotherboard;
     if (Row(ky, 64)) {
         Line(x, ky, right, ky, p.divider);
         Caption(Glyph::Keyboard, L"键盘灯光", ky + 15);
-        std::wstring kinfo = kbOnline     ? (kb.isWired ? L"ilovbee B87  ·  USB 有线" : L"ilovbee B87  ·  2.4G")
+        std::wstring kinfo = kb.connected ? (kb.isWired       ? L"ilovbee B87  ·  USB 有线"
+                                             : kb.isBluetooth ? L"ilovbee B87  ·  蓝牙（仅电量）"
+                                                              : L"ilovbee B87  ·  2.4G")
                              : kb.asleep  ? L"ilovbee B87  ·  休眠中"
                                           : L"未检测到兼容键盘";
         Text(kinfo, app._tfSmall, x + 25, ky + 41, 185, 20, p.muted);
     }
     Button(CID_LIGHT_KB_SYNC_BTN, right - 157, ky + 20, 103, 32, kbSynced ? L"同步主板" : L"独立调色",
            kbSynced ? Glyph::Link : Glyph::Unlink, kbSynced && kbOnline, kbOnline, L"切换同步或独立调色");
-    Switch(CID_LIGHT_KB_ENABLE_TOGGLE, app._lightKbToggleAnim, right - 37, ky + 26, c.kbEnabled, kbOnline,
-           L"键盘灯开关，受总开关控制");
+    Switch(CID_LIGHT_KB_ENABLE_TOGGLE, app._lightKbToggleAnim, right - 37, ky + 26, c.lightsEnabled && c.kbEnabled,
+           kbOnline, L"键盘灯开关，受总开关控制");
     if (kbOnline && c.kbEnabled && !kbSynced) {
         Swatches(CID_LIGHT_KB_SWATCH_0, x, ky + 76, kContentW, c.kbColorHex, true);
         slider(CID_LIGHT_KB_BRI_SLIDER, ky + 117, L"亮度", app._liveKbBri, false, true);

@@ -29,8 +29,10 @@ inline constexpr const char* kMbModeIds[] = {"Static", "Pulse", "ColorCycle", "W
 inline constexpr const wchar_t* kMbModeLabelsW[] = {L"常亮", L"呼吸", L"循环", L"波浪", L"闪烁"};
 inline constexpr const char* kKbModeIds[] = {"Static", "Pulse", "ColorCycle", "Wave", "Reactive"};
 inline constexpr const wchar_t* kKbModeLabelsW[] = {L"常亮", L"呼吸", L"循环", L"波浪", L"单点"};
+inline constexpr const wchar_t* kKbModeTipsW[] = {L"单色常亮背光", L"柔和呼吸渐变", L"梦幻彩虹循环", L"随波逐流灯效",
+                                                  L"按键触发亮灯，未按键时熄灭"};
 inline constexpr int kKbSleepVals[] = {1, 3, 5, 10, 0};
-inline constexpr const wchar_t* kKbSleepLabelsW[] = {L"1 分", L"3 分", L"5 分", L"10 分", L"常亮"};
+inline constexpr const wchar_t* kKbSleepLabelsW[] = {L"1 分", L"3 分", L"5 分", L"10 分", L"不休眠"};
 inline constexpr const char* kFanProfIds[] = {"Bios", "Silent", "Standard", "Turbo", "Full"};
 inline constexpr const wchar_t* kFanProfLabelsW[] = {L"BIOS", L"静音", L"标准", L"性能", L"满速"};
 inline constexpr int kRateVals[] = {125, 250, 500, 1000};

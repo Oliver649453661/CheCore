@@ -376,11 +376,15 @@ void TrayDaemon::MouseWorkerLoop() {
             MouseSnapshot snap = _mouse.ReadSnapshot(force);
             _shm.WriteMouse(snap);
             KeyboardSnapshot kb = _keyboard.ReadSnapshot(force, !force);
-            _shm.WriteKeyboard(kb);
+            const bool kbBusy = (kb.lastError == "键盘总线忙");
+            if (!kbBusy) _shm.WriteKeyboard(kb);
             {
                 std::lock_guard<std::mutex> lk(_latestMouseLock);
                 _pendingMouseSnap = std::move(snap);
-                _pendingKbSnap = std::move(kb);
+                if (!kbBusy) {
+                    _pendingKbSnap = std::move(kb);
+                    _hasPendingKbSnap = true;
+                }
             }
             if (_hwnd) PostMessageW(_hwnd, WM_APP_MOUSE_POLL_DONE, 0, 0);
         }
@@ -419,7 +423,10 @@ LRESULT TrayDaemon::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             {
                 std::lock_guard<std::mutex> lk(_latestMouseLock);
                 _lastMouse = std::move(_pendingMouseSnap);
-                _lastKeyboard = std::move(_pendingKbSnap);
+                if (_hasPendingKbSnap) {
+                    _lastKeyboard = std::move(_pendingKbSnap);
+                    _hasPendingKbSnap = false;
+                }
             }
             UpdateTrayIconAndTip(true);
             TrimProcessMemory();

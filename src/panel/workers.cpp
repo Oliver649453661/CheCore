@@ -248,14 +248,16 @@ void D2dPanelApp::MouseWorkerLoop() {
             });
         } else if (refreshKb) {
             KeyboardSnapshot kb = _hub.ReadKeyboardSnapshot(forceKb, !forceKb);
-            if (_kbWriteGen.load() != kbGenBefore) {
+            if (_kbWriteGen.load() != kbGenBefore || kb.lastError == "键盘总线忙") {
                 if (forceKb) PostUi([this] { RefreshFinished(2); });
                 continue;
             }
             _shm.WriteKeyboard(kb);
             PostUi([this, kb = std::move(kb), kbGenBefore, forceKb]() mutable {
                 if (forceKb) RefreshFinished(2);
-                if (_kbWriteGen.load() != kbGenBefore || KeyboardVisualEquals(_snap.keyboard, kb)) return;
+                if (_kbWriteGen.load() != kbGenBefore) return;
+                _lastKbSyncTick = GetTickCount64();
+                if (KeyboardVisualEquals(_snap.keyboard, kb)) return;
                 _snap.keyboard = std::move(kb);
                 SyncLiveSlidersFromState();
                 NotifyDaemonSync();
@@ -348,14 +350,31 @@ void D2dPanelApp::QueueConfigSave() {
 
 void D2dPanelApp::SendLighting(const LightingRequest& req, const std::string& label, uint64_t gen) {
     auto res = _hub.ApplyLighting(req);
-    PostUi([this, res = std::move(res), label, gen, flash = req.saveMotherboardFlash]() {
+    KeyboardSnapshot freshKb;
+    bool hasFreshKb = false;
+    if (res.kbAttempted && res.kbOk && _hub.GetLastKeyboardSnapshot(freshKb)) {
+        _shm.WriteKeyboard(freshKb);
+        NotifyDaemonSync();
+        hasFreshKb = true;
+    }
+    PostUi([this, res = std::move(res), freshKb = std::move(freshKb), hasFreshKb, label, gen,
+            flash = req.saveMotherboardFlash]() mutable {
         if (!flash && gen != _lightWriteGen.load()) return;
         const bool mbChanged = res.mbAttempted && _snap.motherboardRgb.connected != res.mbOk;
         const bool ramChanged = res.ramAttempted && res.ramOk && !_snap.ramRgb.available;
-        const bool kbChanged = res.kbAttempted && res.kbOk && !_snap.keyboard.connected;
+        bool kbChanged = false;
         if (res.mbAttempted) _snap.motherboardRgb.connected = res.mbOk;
         if (res.ramAttempted && res.ramOk) _snap.ramRgb.available = true;
-        if (res.kbAttempted && res.kbOk) _snap.keyboard.connected = true;
+        if (hasFreshKb) {
+            kbChanged = !KeyboardVisualEquals(_snap.keyboard, freshKb);
+            _snap.keyboard = std::move(freshKb);
+            _lastKbSyncTick = GetTickCount64();
+        } else if (res.kbAttempted && res.kbOk) {
+            kbChanged = !_snap.keyboard.connected || _snap.keyboard.asleep;
+            _snap.keyboard.connected = true;
+            _snap.keyboard.asleep = false;
+            _lastKbSyncTick = GetTickCount64();
+        }
         _footerStatus = Utf8ToWide(res.BuildStatusSummary(label));
         _footerTone = res.AllSucceeded() ? 1 : ((!res.mbAttempted || res.mbOk) ? 2 : 3);
         if ((mbChanged || ramChanged || kbChanged) && (_page == Page::Lighting || _page == Page::Keyboard))
@@ -369,6 +388,7 @@ void D2dPanelApp::DispatchLighting(bool saveFlash, const std::string& okLabel, b
                                    bool touchKb) {
     if (_demo) return;
     SetStatus(saveFlash ? "正在写入闪存…" : "正在应用灯效…", 0);
+    if (touchKb) ++_kbWriteGen;
     auto req = LightingRequest::FromConfig(_config, saveFlash, touchMb, touchRam, touchKb);
     {
         std::lock_guard<std::mutex> lk(_mbQMutex);
@@ -401,12 +421,18 @@ void D2dPanelApp::ApplyKeyboardSettings(int sleepMinutes, bool knobLightingMode,
     QueueMouseWrite([this, sleepMinutes, knobLightingMode, winKeyLocked, label, gen](uint64_t) {
         std::string err;
         bool ok = _hub.SetKeyboardSettings(sleepMinutes, knobLightingMode, winKeyLocked, err);
-        KeyboardSnapshot kb = _hub.ReadKeyboardSnapshot(false, false);
-        _shm.WriteKeyboard(kb);
-        NotifyDaemonSync();
+        KeyboardSnapshot kb;
+        if (!ok || !_hub.GetLastKeyboardSnapshot(kb)) kb = _hub.ReadKeyboardSnapshot(false, false);
+        if (kb.lastError != "键盘总线忙") {
+            _shm.WriteKeyboard(kb);
+            NotifyDaemonSync();
+        }
         PostUi([this, ok, err, label, gen, kb = std::move(kb)]() mutable {
             if (_kbWriteGen.load() != gen) return;
-            _snap.keyboard = std::move(kb);
+            if (kb.lastError != "键盘总线忙") {
+                _snap.keyboard = std::move(kb);
+                _lastKbSyncTick = GetTickCount64();
+            }
             _footerStatus = Utf8ToWide(ok ? label : err.empty() ? "键盘未响应" : err);
             _footerTone = ok ? 1 : 3;
             if (_page == Page::Keyboard)

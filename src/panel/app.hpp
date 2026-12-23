@@ -304,6 +304,8 @@ private:
     // Animation (damped springs ported from liquid-glass physics)
     ULONGLONG _openedTick = 0;
     ULONGLONG _lastFrameTick = 0;
+    ULONGLONG _lastKbSyncTick = 0;
+    ULONGLONG _lastKbWakeKickTick = 0;
     bool _closing = false;
     bool _closeRequestedByExit = false;
     bool _closeRequestedByElevate = false;
@@ -494,6 +496,7 @@ private:
     void UpdateSliderFromMouse(float dipX, bool commit);
     static bool IsSlider(ControlId id);
     void SetMasterLighting(bool on);
+    void DetachKeyboardFromSync();
     void FocusInput(ControlId id);
     void CancelDrag();
     void MoveKeyboardFocus(int delta);

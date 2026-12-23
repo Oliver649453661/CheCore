@@ -55,6 +55,7 @@ private:
     std::mutex _latestMouseLock;
     MouseSnapshot _pendingMouseSnap;
     KeyboardSnapshot _pendingKbSnap;
+    bool _hasPendingKbSnap = false;
 
     static LRESULT CALLBACK WndProcThunk(HWND hw, UINT msg, WPARAM wp, LPARAM lp);
     static DWORD WINAPI MouseWorkerThunk(LPVOID param);

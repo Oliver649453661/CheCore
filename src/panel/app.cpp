@@ -153,7 +153,10 @@ float D2dPanelApp::PageHeight() const {
                (_snap.isAdmin && _snap.ramRgb.available && _config.ramEnabled && !_config.syncRamWithMotherboard
                     ? kRamEditH
                     : 0) +
-               (_snap.keyboard.connected && _config.kbEnabled && !_config.syncKbWithMotherboard ? kKbEditH : 0);
+               (_snap.keyboard.connected && !_snap.keyboard.isBluetooth && _config.kbEnabled &&
+                        !_config.syncKbWithMotherboard
+                    ? kKbEditH
+                    : 0);
     }
     return kViewportH;
 }

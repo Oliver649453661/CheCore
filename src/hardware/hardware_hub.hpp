@@ -25,6 +25,7 @@ public:
 
     MouseSnapshot ReadMouseSnapshot(bool forceRescan = false);
     KeyboardSnapshot ReadKeyboardSnapshot(bool forceRescan = false, bool respectUserIdle = false);
+    bool GetLastKeyboardSnapshot(KeyboardSnapshot& out) const { return _keyboard.LastKnownSnapshot(out); }
     SystemSnapshot ReadMotherboardSnapshot(bool forceRescan = false);
     SystemSnapshot ReadFullSnapshot(bool forceRescan = false);
 

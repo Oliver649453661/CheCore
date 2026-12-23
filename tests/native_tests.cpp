@@ -92,7 +92,25 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         otherModel[19] = ByKeyboardClient::Checksum(std::span<const uint8_t>(otherModel.data(), 19));
         REQUIRE(ByKeyboardClient::DecodeIdentityReply(otherModel).family == KeyboardFamily::Unknown);
 
+        const std::array<uint8_t, 6> wiredPsd = {0x03, 0x00, 0x00, 0x00, 0x01, 0x54};
+        const std::array<uint8_t, 4> wiredFw = {0x00, 0x10, 0x00, 0x00};
+        auto wiredId = ByKeyboardClient::DecodeWiredIdentity(wiredPsd, wiredFw);
+        REQUIRE(wiredId.family == KeyboardFamily::IlovbeeB87 && wiredId.finish == KeyboardFinish::BeeForest &&
+                wiredId.firmwareVersion == "1.0");
+        const std::array<uint8_t, 6> wrongPsd = {0x03, 0x00, 0x00, 0x00, 0x01, 0x0B};
+        REQUIRE(ByKeyboardClient::DecodeWiredIdentity(wrongPsd, wiredFw).family == KeyboardFamily::Unknown);
+
+        // Masked firmware effects (6, 9, 14, 18) must never be considered supported or written.
+        REQUIRE(!ByKeyboardClient::IsEffectSupported(6) && !ByKeyboardClient::IsEffectSupported(9) &&
+                !ByKeyboardClient::IsEffectSupported(14) && !ByKeyboardClient::IsEffectSupported(18));
+        REQUIRE(ByKeyboardClient::IsEffectSupported(1) && ByKeyboardClient::IsEffectSupported(2) &&
+                ByKeyboardClient::IsEffectSupported(3) && ByKeyboardClient::IsEffectSupported(8) &&
+                ByKeyboardClient::IsEffectSupported(11) && ByKeyboardClient::IsEffectSupported(12));
+        REQUIRE(ByKeyboardClient::ParseModeToEffectId("Wave") == 11 &&
+                ByKeyboardClient::ParseModeToEffectId("Flash") == 8);
+
         std::array<uint8_t, ByKeyboardClient::kLedConfigLen> cfg{};
+        cfg[9] = 0x05; // sentinel: PatchLedAndPalette must never overwrite cfg[9]
         cfg[10] = 12;
         cfg[14] = 0x01; // wireless
         cfg[15] = 0;
@@ -105,32 +123,48 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         REQUIRE(ByKeyboardClient::ValidateLedConfig(cfg, true));
         REQUIRE(!ByKeyboardClient::ValidateLedConfig(cfg, false)); // cross-transport rejected!
 
-        std::array<uint8_t, ByKeyboardClient::kPaletteLen> pal{};
-        pal[12 * 21 + 5 * 3 + 0] = 0x00;
-        pal[12 * 21 + 5 * 3 + 1] = 0xFF;
-        pal[12 * 21 + 5 * 3 + 2] = 0xFF;
+        std::array<uint8_t, ByKeyboardClient::kWiredPaletteLen> wiredPal{};
+        std::copy(ByKeyboardClient::kIlovbeeB87Model.begin(), ByKeyboardClient::kIlovbeeB87Model.end(),
+                  wiredPal.begin() + 483);
+        wiredPal[509] = 0x10;
+        REQUIRE(ByKeyboardClient::ValidatePalette(wiredPal, true));
+        REQUIRE(ByKeyboardClient::ValidatePalette(std::span<const uint8_t>(wiredPal.data(), ByKeyboardClient::kPaletteLen),
+                                                  false));
+        REQUIRE(!ByKeyboardClient::ValidatePalette(std::span<const uint8_t>(wiredPal.data(), ByKeyboardClient::kPaletteLen),
+                                                   true));
+
+        wiredPal[12 * 21 + 5 * 3 + 0] = 0x00;
+        wiredPal[12 * 21 + 5 * 3 + 1] = 0xFF;
+        wiredPal[12 * 21 + 5 * 3 + 2] = 0xFF;
         KeyboardSnapshot decodedKb;
-        REQUIRE(ByKeyboardClient::DecodeLedConfig(cfg, pal, decodedKb));
+        REQUIRE(ByKeyboardClient::DecodeLedConfig(cfg, wiredPal, decodedKb));
         REQUIRE(decodedKb.effectId == 12 && decodedKb.brightness == 4 && decodedKb.speed == 4 &&
                 decodedKb.colorSlot == 5 && decodedKb.activeColorHex == "#00FFFF" && decodedKb.sleepMinutes == 5 &&
                 !decodedKb.winKeyLocked && !decodedKb.knobLightingMode);
 
         bool palChanged = false;
-        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, pal, true, "Static", 0xA8, 0x55, 0xF7, 75, 3, palChanged));
-        REQUIRE(palChanged && cfg[10] == 1 && cfg[58] == 3 && cfg[59] == 0x20 && cfg[14] == 0x01);
-        REQUIRE(pal[21] == 0xA8 && pal[22] == 0x55 && pal[23] == 0xF7);
+        auto palSpan = std::span<uint8_t>(wiredPal.data(), ByKeyboardClient::kWiredPaletteLen);
+        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, palSpan, true, "Static", 0xA8, 0x55, 0xF7, 75, 3, palChanged));
+        REQUIRE(palChanged && cfg[9] == 0x05 && cfg[10] == 1 && cfg[58] == 3 && cfg[59] == 0x20 && cfg[14] == 0x01);
+        // Shared slot 0 is synced across single-color effects while metadata bytes 483..511 stay intact.
+        for (int eff : {1, 2, 8, 11, 12, 13}) {
+            const size_t off = static_cast<size_t>(eff) * 21u;
+            REQUIRE(wiredPal[off] == 0xA8 && wiredPal[off + 1] == 0x55 && wiredPal[off + 2] == 0xF7);
+        }
+        REQUIRE(wiredPal[483] == 0x03 && wiredPal[488] == 0x54 && wiredPal[509] == 0x10);
 
-        // Second apply with same color must skip rewriting palette
-        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, pal, true, "Static", 0xA8, 0x55, 0xF7, 50, 3, palChanged));
-        REQUIRE(!palChanged && cfg[58] == 2);
+        // Switching to Pulse with same color must skip rewriting palette (0x04 only)
+        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, palSpan, true, "Pulse", 0xA8, 0x55, 0xF7, 50, 3, palChanged));
+        REQUIRE(!palChanged && cfg[10] == 2 && cfg[60] == 2 && cfg[61] == 0x20);
 
-        // Turning off keeps valid effect slot with brightness 0
-        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, pal, false, "Static", 0xA8, 0x55, 0xF7, 100, 3, palChanged));
+        // Turning off keeps valid effect slot with brightness 0 (and escapes masked effects)
+        cfg[10] = 6;
+        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, palSpan, false, "Off", 0xA8, 0x55, 0xF7, 100, 3, palChanged));
         REQUIRE(!palChanged && cfg[10] == 1 && cfg[58] == 0);
 
-        // Multicolor modes pick slot 7 and do not touch palette
-        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, pal, true, "Wave", 0x11, 0x22, 0x33, 100, 5, palChanged));
-        REQUIRE(!palChanged && cfg[10] == 6 && cfg[56 + 12] == 4 && cfg[57 + 12] == 0x47);
+        // Wave maps to supported Neon Stream (11) with multicolor slot 7 and never writes effect 6
+        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, palSpan, true, "Wave", 0x11, 0x22, 0x33, 100, 5, palChanged));
+        REQUIRE(!palChanged && cfg[10] == 11 && cfg[56 + 22] == 4 && cfg[57 + 22] == 0x47);
 
         // Bus-targeted lighting requests and status summaries
         AppConfig lcfg;
@@ -406,9 +440,20 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         REQUIRE(panel.LayoutAndPaint(false));
         REQUIRE(panel.Hit(CID_LIGHT_MASTER_TOGGLE));
         panel._page = Page::Keyboard;
-        panel._config.syncKbWithMotherboard = false;
-        panel._config.kbEnabled = true;
-        panel._config.kbColorHex = "#22C55E";
+        panel._config.syncKbWithMotherboard = true;
+        panel._config.mbMode = "Pulse";
+        panel._config.mbColorHex = "#38BDF8";
+        panel._config.mbBrightness = 75;
+        panel._config.mbSpeed = 5;
+        panel._config.kbMode = "Static";
+        panel._config.kbColorHex = "#EF4444";
+        panel._config.kbBrightness = 0;
+        panel.SyncLiveSlidersFromState();
+        REQUIRE(panel.LayoutAndPaint(false));
+        // Detaching from sync via a single control inherits visible synced state instead of jumping to 0%.
+        panel.HandleClick(CID_KB_SWATCH_4); // #22C55E
+        REQUIRE(!panel._config.syncKbWithMotherboard && panel._config.kbMode == "Pulse" &&
+                panel._config.kbColorHex == "#22C55E" && panel._config.kbBrightness == 75 && panel._config.kbEnabled);
         REQUIRE(panel.LayoutAndPaint(false));
         const auto kbGreen = art();
         panel._config.kbColorHex = "#A855F7";

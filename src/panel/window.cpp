@@ -401,12 +401,13 @@ int D2dPanelApp::RunInteractive() {
     UpdateWindow(_hwnd);
     SetForegroundWindow(_hwnd);
 
-    // Mouse is the initial page. Defer motherboard I/O until a page needs it.
+    // Hydrate both USB HID peripherals immediately on open; defer motherboard WMI until needed.
     if (!StartWorkers()) {
         ClosePanel();
         return 1;
     }
     _mouseRefreshPending = true;
+    _kbRefreshPending = true;
     SetEvent(_mouseQSignal.Get());
 
     if (!autoStartCached) {

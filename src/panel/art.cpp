@@ -214,7 +214,7 @@ void D2dPanelApp::Painter::LightArt(float cx, float cy) {
 void D2dPanelApp::Painter::KeyboardArt(float cx, float cy) {
     const auto& kb = app._snap.keyboard;
     const bool known = (kb.connected || kb.asleep) && kb.identity.family == KeyboardFamily::IlovbeeB87;
-    const bool lit = kb.connected && p.lights.keyboard != 0;
+    const bool lit = kb.connected && !kb.isBluetooth && p.lights.keyboard != 0;
     const Color glow = lit ? p.lights.keyboard : 0xFF979FB1;
 
     // Slight isometric tilt matching LightArt, keeping the full TKL footprint crisp inside the hero.
@@ -401,9 +401,16 @@ void D2dPanelApp::Painter::Hero() {
                 Text(L"电量低", app._tfSmall, l + 79, t + 72, 66, 24, battery);
         } else if (kb.connected) {
             Dot(l + 3, t + 84, 3, p.main.fill);
-            std::wstring info = kb.identity.firmwareVersion.empty()
-                                    ? L"在线  ·  2.4G 固件未报电量"
-                                    : L"在线  ·  固件 v" + Utf8ToWide(kb.identity.firmwareVersion);
+            std::wstring info;
+            if (kb.isWired) {
+                info = kb.identity.firmwareVersion.empty()
+                           ? L"USB 供电  ·  实时同步"
+                           : L"USB 供电  ·  固件 v" + Utf8ToWide(kb.identity.firmwareVersion);
+            } else {
+                info = kb.identity.firmwareVersion.empty()
+                           ? L"2.4G 在线  ·  固件未报电量"
+                           : L"2.4G 在线  ·  固件 v" + Utf8ToWide(kb.identity.firmwareVersion);
+            }
             Text(info, app._tfSmall, l + 13, t + 72, 188, 24, p.secondary);
         } else {
             Text(kb.asleep ? L"唤醒后按 F5 同步当前状态" : L"当前离线  ·  连接后按 F5 刷新", app._tfSmall, l, t + 72,

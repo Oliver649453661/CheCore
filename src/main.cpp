@@ -233,6 +233,8 @@ int RunCli(const std::vector<std::wstring>& args) {
         shm.OpenOrCreate(false);
         SystemSnapshot mb = hub.ReadMotherboardSnapshot(true);
         hub.ApplyLighting(LightingRequest::FromConfig(cfg, false));
+        KeyboardSnapshot appliedKb;
+        if (hub.GetLastKeyboardSnapshot(appliedKb)) shm.WriteKeyboard(appliedKb);
         if (mb.isAdmin && ToLowerAscii(cfg.fanProfile) != "bios") {
             std::string ignored;
             hub.ApplyFanProfile(cfg.fanProfile, cfg.customChannels, ignored);

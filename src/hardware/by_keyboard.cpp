@@ -20,6 +20,7 @@ constexpr uint8_t kCmdReadPalette = 0x49;
 
 constexpr uint8_t kWiredReportId = 0x06;
 constexpr size_t kWiredFeatureLen = 520;
+constexpr uint8_t kWiredReadPsd = 0x82;
 constexpr uint8_t kWiredReadLed = 0x84;
 constexpr uint8_t kWiredWriteLed = 0x04;
 constexpr uint8_t kWiredReadPalette = 0x8A;
@@ -28,6 +29,11 @@ constexpr uint8_t kWiredWritePalette = 0x0A;
 constexpr size_t kChunkMax = 14;
 constexpr size_t kPaletteCount = 23;
 constexpr size_t kPaletteColors = 7;
+constexpr size_t kPaletteModelOff = 483;
+// Single-color effects that read custom RGB from palette slot 0 (1=Static, 2=Pulse,
+// 8=Twinkling/Flash, 11=Wave/NeonStream, 12=Reactive, 13=SineWave). Updating all of
+// them together makes mode switches single-block 0x04 writes with zero extra flash wear.
+constexpr int kSharedColorEffects[] = {1, 2, 8, 11, 12, 13};
 
 struct ScopedKeyboardMutex {
     UniqueHandle h;
@@ -48,40 +54,73 @@ void DrainInput(HANDLE h) {
     hid::FlushQueue(h);
 }
 
-bool WiredReadBlock(HANDLE h, uint8_t cmd, uint8_t* out, size_t len) {
+bool WiredReadBlock(HANDLE h, uint8_t cmd, uint8_t sub, uint8_t* out, size_t len, int maxAttempts = 3) {
     if (len > 512) return false;
+    const int attempts = std::clamp(maxAttempts, 1, 5);
     std::array<uint8_t, kWiredFeatureLen> req{};
     req[0] = kWiredReportId;
     req[1] = cmd;
-    req[2] = 0;
+    req[2] = sub;
     req[3] = 0;
     req[4] = 1;
     req[5] = 0;
     req[6] = static_cast<uint8_t>(len & 0xFF);
     req[7] = static_cast<uint8_t>((len >> 8) & 0xFF);
-    if (!hid::SetFeature(h, req.data(), req.size())) return false;
-    Sleep(25);
-    std::array<uint8_t, kWiredFeatureLen> rep{};
-    rep[0] = kWiredReportId;
-    if (!hid::GetFeature(h, rep.data(), rep.size())) return false;
-    if (rep[0] != kWiredReportId || rep[1] != cmd) return false;
-    std::memcpy(out, rep.data() + 8, len);
-    return true;
+    for (int attempt = 0; attempt < attempts; ++attempt) {
+        if (attempt > 0) Sleep(60);
+        Sleep(15);
+        if (!hid::SetFeature(h, req.data(), req.size())) continue;
+        Sleep(25);
+        std::array<uint8_t, kWiredFeatureLen> rep{};
+        rep[0] = kWiredReportId;
+        if (!hid::GetFeature(h, rep.data(), rep.size())) continue;
+        if (rep[0] != kWiredReportId || rep[1] != cmd) continue;
+        std::memcpy(out, rep.data() + 8, len);
+        return true;
+    }
+    return false;
 }
 
-bool WiredWriteBlock(HANDLE h, uint8_t cmd, const uint8_t* data, size_t len) {
+bool WiredWriteBlock(HANDLE h, uint8_t cmd, uint8_t sub, const uint8_t* data, size_t len) {
     if (len > 512) return false;
     std::array<uint8_t, kWiredFeatureLen> req{};
     req[0] = kWiredReportId;
     req[1] = cmd;
-    req[2] = 0;
+    req[2] = sub;
     req[3] = 0;
     req[4] = 1;
     req[5] = 0;
     req[6] = static_cast<uint8_t>(len & 0xFF);
     req[7] = static_cast<uint8_t>((len >> 8) & 0xFF);
     std::memcpy(req.data() + 8, data, len);
-    return hid::SetFeature(h, req.data(), req.size());
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (attempt > 0) Sleep(70);
+        if (hid::SetFeature(h, req.data(), req.size())) return true;
+    }
+    return false;
+}
+
+bool WiredReadValidatedLed(HANDLE h, std::array<uint8_t, ByKeyboardClient::kLedConfigLen>& out, int maxAttempts = 3) {
+    for (int attempt = 0; attempt < std::clamp(maxAttempts, 1, 5); ++attempt) {
+        if (attempt > 0) Sleep(70);
+        if (WiredReadBlock(h, kWiredReadLed, 0, out.data(), out.size(), 1) &&
+            ByKeyboardClient::ValidateLedConfig(out, false)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool WiredReadValidatedPalette(HANDLE h, std::array<uint8_t, ByKeyboardClient::kWiredPaletteLen>& out,
+                               int maxAttempts = 3) {
+    for (int attempt = 0; attempt < std::clamp(maxAttempts, 1, 5); ++attempt) {
+        if (attempt > 0) Sleep(70);
+        if (WiredReadBlock(h, kWiredReadPalette, 0, out.data(), out.size(), 1) &&
+            ByKeyboardClient::ValidatePalette(out, true)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::string FormatRgbHex(uint8_t r, uint8_t g, uint8_t b) {
@@ -105,6 +144,18 @@ bool ContainsAsciiICase(const std::wstring& hay, const wchar_t* needle) {
         if (match) return true;
     }
     return false;
+}
+
+bool MatchesB87Model(std::span<const uint8_t> bytes) {
+    if (bytes.size() < ByKeyboardClient::kIlovbeeB87Model.size()) return false;
+    for (size_t i = 0; i < ByKeyboardClient::kIlovbeeB87Model.size(); ++i) {
+        if (bytes[i] != ByKeyboardClient::kIlovbeeB87Model[i]) return false;
+    }
+    return true;
+}
+
+bool IsMulticolorEffect(int effectId) {
+    return effectId == 3 || effectId == 11 || effectId == 15 || effectId == 16 || effectId == 17;
 }
 
 } // namespace
@@ -146,14 +197,7 @@ KeyboardIdentity ByKeyboardClient::DecodeIdentityReply(std::span<const uint8_t> 
     }
     if (allZero) return {};
 
-    bool isB87 = true;
-    for (size_t i = 0; i < 6; ++i) {
-        if (id.modelCode[i] != kIlovbeeB87Model[i]) {
-            isB87 = false;
-            break;
-        }
-    }
-    if (isB87) {
+    if (MatchesB87Model(id.modelCode)) {
         id.family = KeyboardFamily::IlovbeeB87;
         id.finish = KeyboardFinish::BeeForest;
     }
@@ -169,16 +213,48 @@ KeyboardIdentity ByKeyboardClient::DecodeIdentityReply(std::span<const uint8_t> 
     return id;
 }
 
+KeyboardIdentity ByKeyboardClient::DecodeWiredIdentity(std::span<const uint8_t> psd6,
+                                                       std::span<const uint8_t> fwInfo) {
+    KeyboardIdentity id;
+    if (psd6.size() < 6) return id;
+    bool allZero = true;
+    for (size_t i = 0; i < 6; ++i) {
+        id.modelCode[i] = psd6[i];
+        if (psd6[i] != 0) allZero = false;
+    }
+    if (allZero) return {};
+    if (MatchesB87Model(id.modelCode)) {
+        id.family = KeyboardFamily::IlovbeeB87;
+        id.finish = KeyboardFinish::BeeForest;
+    }
+    // Wired 0x82 sub=0 returns [00, verByte, 00, 00, ...] (e.g. 0x10 -> "1.0").
+    if (fwInfo.size() >= 2 && fwInfo[1] != 0) {
+        char fw[16];
+        std::snprintf(fw, sizeof(fw), "%u.%u", unsigned(fwInfo[1] >> 4), unsigned(fwInfo[1] & 0x0Fu));
+        id.firmwareVersion = fw;
+    }
+    return id;
+}
+
 bool ByKeyboardClient::ValidateLedConfig(std::span<const uint8_t> cfg, bool expectWireless) {
     if (cfg.size() != kLedConfigLen) return false;
     if (cfg[126] != 0x5Au || cfg[127] != 0xA5u) return false;
-    // Byte 14 separates the wireless (0x01) and wired (0x00) config blocks.
-    // Never write a block across transports.
+    // Byte 14 separates wireless (0x01) and wired (0x00) config blocks.
     return cfg[14] == (expectWireless ? 0x01u : 0x00u);
 }
 
-bool ByKeyboardClient::ValidatePalette(std::span<const uint8_t> pal) {
-    return pal.size() == kPaletteLen;
+bool ByKeyboardClient::ValidatePalette(std::span<const uint8_t> pal, bool expectWired) {
+    if (expectWired) {
+        if (pal.size() != kWiredPaletteLen) return false;
+    } else if (pal.size() != kPaletteLen && pal.size() != kWiredPaletteLen) {
+        return false;
+    }
+    return MatchesB87Model(pal.subspan(kPaletteModelOff, 6));
+}
+
+bool ByKeyboardClient::IsEffectSupported(int effectId) {
+    if (effectId < 1 || effectId > 20) return false;
+    return ((kMaskedEffectBits >> static_cast<unsigned>(effectId - 1)) & 1u) == 0u;
 }
 
 int ByKeyboardClient::ParseModeToEffectId(const std::string& modeName) {
@@ -187,9 +263,9 @@ int ByKeyboardClient::ParseModeToEffectId(const std::string& modeName) {
     if (lo == "static") return 1;
     if (lo == "pulse" || lo == "breathing" || lo == "breath") return 2;
     if (lo == "colorcycle" || lo == "cycle" || lo == "spectrum" || lo == "rainbow") return 3;
-    if (lo == "wave") return 6;
+    if (lo == "wave") return 11;      // 随波逐流 Neon Stream (effect 6 is masked off by firmware!)
     if (lo == "reactive" || lo == "reaction") return 12;
-    if (lo == "flash") return 17;
+    if (lo == "flash") return 8;      // 繁星点点 Twinkling Stars (always lit, honors motherboard color)
     return 1;
 }
 
@@ -202,13 +278,17 @@ std::string ByKeyboardClient::EffectIdToModeName(int effectId) {
     case 2:
         return "Pulse";
     case 3:
+    case 15:
+    case 16:
         return "ColorCycle";
-    case 6:
+    case 8:
+    case 17:
+        return "Flash";
+    case 11:
+    case 13:
         return "Wave";
     case 12:
         return "Reactive";
-    case 17:
-        return "Flash";
     default:
         return "Static";
     }
@@ -247,7 +327,7 @@ bool ByKeyboardClient::DecodeLedConfig(std::span<const uint8_t> cfg, std::span<c
     }
 
     if (out.colorSlot >= 0 && out.colorSlot < int(kPaletteColors) && eff >= 0 && eff < int(kPaletteCount) &&
-        pal.size() == kPaletteLen) {
+        pal.size() >= kPaletteLen) {
         const size_t off = static_cast<size_t>(eff) * kPaletteColors * 3u + static_cast<size_t>(out.colorSlot) * 3u;
         out.activeColorHex = FormatRgbHex(pal[off], pal[off + 1], pal[off + 2]);
     } else if (out.colorSlot == 7) {
@@ -261,41 +341,45 @@ bool ByKeyboardClient::DecodeLedConfig(std::span<const uint8_t> cfg, std::span<c
     return true;
 }
 
-bool ByKeyboardClient::PatchLedAndPalette(std::array<uint8_t, kLedConfigLen>& cfg,
-                                          std::array<uint8_t, kPaletteLen>& pal, bool enabled,
-                                          const std::string& modeName, uint8_t r, uint8_t g, uint8_t b,
+bool ByKeyboardClient::PatchLedAndPalette(std::array<uint8_t, kLedConfigLen>& cfg, std::span<uint8_t> pal,
+                                          bool enabled, const std::string& modeName, uint8_t r, uint8_t g, uint8_t b,
                                           int brightnessPercent, int speed1to5, bool& paletteChanged) {
     paletteChanged = false;
     if (cfg[126] != 0x5Au || cfg[127] != 0xA5u) return false;
+    if (pal.size() < kPaletteLen) return false;
 
     const int reqEff = ParseModeToEffectId(modeName);
     const int hwBri = (enabled && reqEff != 0) ? PercentToHwBrightness(brightnessPercent) : 0;
     const int hwSpd = SpeedToHwSpeed(speed1to5);
 
-    // Turning lights off keeps a valid effect slot with brightness = 0 so
-    // hardware state stays reversible and never writes an unsupported effect 0.
+    // Turning lights off keeps a valid supported effect slot with brightness = 0
+    // so hardware never lands on an unsupported/masked effect ID.
     int targetEff = reqEff;
     if (targetEff == 0) {
-        targetEff = (cfg[10] >= 1 && cfg[10] <= 20) ? static_cast<int>(cfg[10]) : 1;
+        targetEff = IsEffectSupported(static_cast<int>(cfg[10])) ? static_cast<int>(cfg[10]) : 1;
     }
-    if (targetEff < 1 || targetEff > 20) targetEff = 1;
+    if (!IsEffectSupported(targetEff)) targetEff = 1;
 
-    cfg[9] = 0x00;
     cfg[10] = static_cast<uint8_t>(targetEff);
 
-    const bool multicolor = (targetEff == 3 || targetEff == 6);
+    const bool multicolor = IsMulticolorEffect(targetEff);
     const uint8_t colorSlot = multicolor ? 7u : 0u;
     const size_t slotOff = 56u + static_cast<size_t>(targetEff) * 2u;
     cfg[slotOff] = static_cast<uint8_t>(hwBri);
     cfg[slotOff + 1] = static_cast<uint8_t>(((hwSpd & 0x0Fu) << 4) | (colorSlot & 0x0Fu));
 
-    if (!multicolor && hwBri > 0 && targetEff < int(kPaletteCount)) {
-        const size_t palOff = static_cast<size_t>(targetEff) * kPaletteColors * 3u + static_cast<size_t>(colorSlot) * 3u;
-        if (pal[palOff] != r || pal[palOff + 1] != g || pal[palOff + 2] != b) {
-            pal[palOff] = r;
-            pal[palOff + 1] = g;
-            pal[palOff + 2] = b;
-            paletteChanged = true;
+    // Keep slot 0 synchronized across all single-color effects so subsequent mode
+    // switches only need a single 128B config write and never rewrite the palette.
+    if (!multicolor && hwBri > 0) {
+        for (int eff : kSharedColorEffects) {
+            if (eff < 0 || eff >= int(kPaletteCount)) continue;
+            const size_t palOff = static_cast<size_t>(eff) * kPaletteColors * 3u;
+            if (pal[palOff] != r || pal[palOff + 1] != g || pal[palOff + 2] != b) {
+                pal[palOff] = r;
+                pal[palOff + 1] = g;
+                pal[palOff + 2] = b;
+                paletteChanged = true;
+            }
         }
     }
     return true;
@@ -318,42 +402,82 @@ bool ByKeyboardClient::IsUserIdleBeyond(DWORD thresholdMs) {
     return elapsed >= thresholdMs;
 }
 
-bool ByKeyboardClient::AcquireSession(bool forceRescan, HidSession& out, bool& receiverFound) {
-    receiverFound = false;
-    out = {};
+void ByKeyboardClient::SyncTransportCache(bool isWired) {
+    if (_cachedTransportWired != isWired) {
+        _cachedTransportWired = isWired;
+        _hasCachedCfg = false;
+        _hasCachedPal = false;
+        _cachedPalLen = 0;
+    }
+}
 
-    // 1. Wired USB-C takes priority if plugged in (258A:0199, 520-byte feature report 0x06)
+void ByKeyboardClient::StoreLastSnapshot(const KeyboardSnapshot& snap) {
+    std::lock_guard<std::mutex> lk(_cacheLock);
+    _lastSnapshot = snap;
+    _hasLastSnapshot = true;
+}
+
+bool ByKeyboardClient::LastKnownSnapshot(KeyboardSnapshot& out) const {
+    std::lock_guard<std::mutex> lk(_cacheLock);
+    if (!_hasLastSnapshot) return false;
+    out = _lastSnapshot;
+    return true;
+}
+
+bool ByKeyboardClient::AcquireWiredSession(bool forceRescan, HidSession& out) {
+    // Fast path: reuse verified wired path without SetupAPI enumeration or extra 0x84 probe.
+    if (!forceRescan && !_cachedWiredPath.empty() && _hasCachedWiredIdentity) {
+        UniqueHandle h = hid::OpenSync(_cachedWiredPath);
+        if (h.Valid()) {
+            out.handle = std::move(h);
+            out.path = _cachedWiredPath;
+            out.isWired = true;
+            return true;
+        }
+        _cachedWiredPath.clear();
+        _hasCachedWiredIdentity = false;
+    }
+
     auto wiredList = hid::EnumerateByVid(kWiredVid);
     for (const auto& d : wiredList) {
         if (d.productId != kWiredPid || d.featureReportLength != kWiredFeatureLen) continue;
+        if (d.usagePage != 0xFF00 || d.usage != 0x01) continue;
         UniqueHandle h = hid::OpenSync(d.path);
         if (!h.Valid()) continue;
-        std::array<uint8_t, kLedConfigLen> probeCfg{};
-        if (WiredReadBlock(h.Get(), kWiredReadLed, probeCfg.data(), probeCfg.size()) &&
-            ValidateLedConfig(probeCfg, false)) {
-            out.handle = std::move(h);
-            out.path = d.path;
-            out.isWired = true;
-            receiverFound = true;
-            return true;
-        }
-    }
 
-    // 2. Cached 2.4G wireless receiver path fast open
-    if (!forceRescan && !_cachedPath.empty()) {
-        UniqueHandle h = hid::OpenOverlapped(_cachedPath);
+        uint8_t psd[6]{};
+        if (!WiredReadBlock(h.Get(), kWiredReadPsd, 1, psd, sizeof(psd), 2)) continue;
+        uint8_t fwInfo[16]{};
+        WiredReadBlock(h.Get(), kWiredReadPsd, 0, fwInfo, sizeof(fwInfo), 1);
+        KeyboardIdentity id = DecodeWiredIdentity(psd, fwInfo);
+        if (id.family != KeyboardFamily::IlovbeeB87) continue;
+
+        _cachedWiredPath = d.path;
+        _cachedWiredIdentity = std::move(id);
+        _hasCachedWiredIdentity = true;
+        out.handle = std::move(h);
+        out.path = d.path;
+        out.isWired = true;
+        return true;
+    }
+    _cachedWiredPath.clear();
+    _hasCachedWiredIdentity = false;
+    return false;
+}
+
+bool ByKeyboardClient::AcquireWirelessSession(bool forceRescan, HidSession& out) {
+    if (!forceRescan && !_cachedWirelessPath.empty()) {
+        UniqueHandle h = hid::OpenOverlapped(_cachedWirelessPath);
         if (h.Valid()) {
             out.handle = std::move(h);
-            out.path = _cachedPath;
+            out.path = _cachedWirelessPath;
             out.isWired = false;
-            receiverFound = true;
             return true;
         }
-        _cachedPath.clear();
-        _hasCachedIdentity = false;
+        _cachedWirelessPath.clear();
+        _hasCachedWirelessIdentity = false;
     }
 
-    // 3. Enumerate 2.4G CompX receiver (3554:FA09, FF02:0002, 20-byte report 0x13)
     auto wirelessList = hid::EnumerateByVidOverlapped(kWirelessVid);
     for (const auto& d : wirelessList) {
         if (d.productId != kWirelessPid) continue;
@@ -361,10 +485,25 @@ bool ByKeyboardClient::AcquireSession(bool forceRescan, HidSession& out, bool& r
         if (d.inputReportLength != kPacketLen || d.outputReportLength != kPacketLen) continue;
         UniqueHandle h = hid::OpenOverlapped(d.path);
         if (!h.Valid()) continue;
-        _cachedPath = d.path;
+        _cachedWirelessPath = d.path;
         out.handle = std::move(h);
         out.path = d.path;
         out.isWired = false;
+        return true;
+    }
+    _cachedWirelessPath.clear();
+    _hasCachedWirelessIdentity = false;
+    return false;
+}
+
+bool ByKeyboardClient::AcquireSession(bool forceRescan, HidSession& out, bool& receiverFound) {
+    receiverFound = false;
+    out = {};
+    if (AcquireWiredSession(forceRescan, out)) {
+        receiverFound = true;
+        return true;
+    }
+    if (AcquireWirelessSession(forceRescan, out)) {
         receiverFound = true;
         return true;
     }
@@ -473,7 +612,8 @@ bool ByKeyboardClient::WriteBlockLocked(HANDLE h, uint8_t writeCmd, std::span<co
             uint8_t rx[kPacketLen]{};
             for (int r = 0; r < 10; ++r) {
                 if (!hid::ReadReport(h, rx, sizeof(rx), 350)) break;
-                if (rx[0] == kReportId && (rx[1] & 0x7Fu) == writeCmd && rx[3] == static_cast<uint8_t>(idx)) {
+                if (rx[0] != kReportId || rx[19] != Checksum(std::span<const uint8_t>(rx, 19))) continue;
+                if ((rx[1] & 0x7Fu) == writeCmd && rx[3] == static_cast<uint8_t>(idx)) {
                     if ((rx[1] & 0x80u) || (rx[2] & 0x80u)) {
                         err = "键盘拒绝了配置包";
                         return false;
@@ -532,17 +672,21 @@ bool ByKeyboardClient::ReadBluetoothBattery(KeyboardSnapshot& out) {
 }
 
 KeyboardSnapshot ByKeyboardClient::ReadSnapshot(bool forceRescan, bool respectUserIdle) {
-    // Do not send radio packets while the user is away: queries reset the
-    // keyboard's wireless sleep timer and drain its battery.
-    if (respectUserIdle && !forceRescan && _hasLastSnapshot && IsUserIdleBeyond(25000)) {
-        KeyboardSnapshot cached = _lastSnapshot;
-        if (cached.connected && !cached.isWired) cached.asleep = true;
-        return cached;
+    // Do not send 2.4G radio packets while the user is away: queries reset the
+    // keyboard's wireless sleep timer. Preserve the last snapshot verbatim without
+    // falsely marking an active keyboard asleep after 25 seconds.
+    if (respectUserIdle && !forceRescan && IsUserIdleBeyond(25000)) {
+        KeyboardSnapshot cached;
+        if (LastKnownSnapshot(cached) && !cached.isWired) return cached;
     }
 
     KeyboardSnapshot snap;
     ScopedKeyboardMutex guard;
     if (!guard) {
+        if (LastKnownSnapshot(snap)) {
+            snap.lastError = "键盘总线忙";
+            return snap;
+        }
         snap.lastError = "键盘总线忙";
         return snap;
     }
@@ -550,92 +694,108 @@ KeyboardSnapshot ByKeyboardClient::ReadSnapshot(bool forceRescan, bool respectUs
     HidSession sess;
     bool receiverFound = false;
     if (!AcquireSession(forceRescan, sess, receiverFound)) {
-        // Fallback: check if B87 is currently connected over Bluetooth LE.
         if (ReadBluetoothBattery(snap)) {
-            _lastSnapshot = snap;
-            _hasLastSnapshot = true;
+            StoreLastSnapshot(snap);
             return snap;
         }
-        _hasLastSnapshot = false;
+        {
+            std::lock_guard<std::mutex> lk(_cacheLock);
+            _hasLastSnapshot = false;
+        }
         return snap;
     }
 
-    snap.receiverPresent = receiverFound;
-    snap.isWired = sess.isWired;
-
+    // If wired open succeeded, confirm live 0x84 before committing to wired transport.
     if (sess.isWired) {
-        snap.connected = true;
-        snap.vendorId = kWiredVid;
-        snap.productId = kWiredPid;
-        snap.deviceName = "ilovbee B87";
-        snap.identity.family = KeyboardFamily::IlovbeeB87;
-        snap.identity.finish = KeyboardFinish::BeeForest;
-
         std::array<uint8_t, kLedConfigLen> cfg{};
-        std::array<uint8_t, kPaletteLen> pal{};
-        if (WiredReadBlock(sess.handle.Get(), kWiredReadLed, cfg.data(), cfg.size()) &&
-            ValidateLedConfig(cfg, false)) {
+        if (WiredReadValidatedLed(sess.handle.Get(), cfg, 3)) {
+            SyncTransportCache(true);
+            snap.connected = true;
+            snap.receiverPresent = true;
+            snap.isWired = true;
+            snap.vendorId = kWiredVid;
+            snap.productId = kWiredPid;
+            snap.deviceName = "ilovbee B87";
+            snap.identity = _cachedWiredIdentity;
+
             _cachedCfg = cfg;
             _hasCachedCfg = true;
-            Sleep(30);
-            if (WiredReadBlock(sess.handle.Get(), kWiredReadPalette, pal.data(), pal.size())) {
-                _cachedPal = pal;
-                _hasCachedPal = true;
+
+            if (!_hasCachedPal || _cachedPalLen != kWiredPaletteLen || forceRescan) {
+                std::array<uint8_t, kWiredPaletteLen> pal{};
+                if (WiredReadValidatedPalette(sess.handle.Get(), pal, 3)) {
+                    _cachedPal = pal;
+                    _cachedPalLen = kWiredPaletteLen;
+                    _hasCachedPal = true;
+                }
             }
-            DecodeLedConfig(cfg, _hasCachedPal ? std::span<const uint8_t>(_cachedPal) : std::span<const uint8_t>{},
+            DecodeLedConfig(_cachedCfg,
+                            _hasCachedPal ? std::span<const uint8_t>(_cachedPal.data(), _cachedPalLen)
+                                          : std::span<const uint8_t>{},
                             snap);
+            StoreLastSnapshot(snap);
+            return snap;
         }
-        _lastSnapshot = snap;
-        _hasLastSnapshot = true;
-        return snap;
+
+        // Wired interface failed validation (e.g. cable unplugged or switched to 2.4G).
+        _cachedWiredPath.clear();
+        _hasCachedWiredIdentity = false;
+        if (!AcquireWirelessSession(forceRescan, sess)) {
+            if (ReadBluetoothBattery(snap)) {
+                StoreLastSnapshot(snap);
+                return snap;
+            }
+            return snap;
+        }
     }
 
     // 2.4G wireless receiver path (3554:FA09)
+    SyncTransportCache(false);
+    snap.receiverPresent = true;
+    snap.isWired = false;
     snap.vendorId = kWirelessVid;
     snap.productId = kWirelessPid;
 
     KeyboardIdentity id;
     bool gotIdentityReply = false;
-    if (_hasCachedIdentity && !forceRescan) {
-        id = _cachedIdentity;
+    if (_hasCachedWirelessIdentity && !forceRescan) {
+        id = _cachedWirelessIdentity;
         gotIdentityReply = true;
     } else {
         gotIdentityReply = QueryIdentityLocked(sess.handle.Get(), id);
         if (gotIdentityReply) {
-            _cachedIdentity = id;
-            _hasCachedIdentity = true;
-        } else if (_hasCachedIdentity) {
-            id = _cachedIdentity;
+            _cachedWirelessIdentity = id;
+            _hasCachedWirelessIdentity = true;
+        } else if (_hasCachedWirelessIdentity) {
+            id = _cachedWirelessIdentity;
         }
     }
 
-    if (id.family == KeyboardFamily::IlovbeeB87) {
-        snap.deviceName = "ilovbee B87";
-        snap.identity = id;
-    } else {
-        snap.deviceName = "2.4G 无线键盘";
-        snap.identity = id;
-    }
+    snap.deviceName = (id.family == KeyboardFamily::IlovbeeB87) ? "ilovbee B87" : "2.4G 无线键盘";
+    snap.identity = id;
+
+    auto carryPreviousLightingAndSettings = [&](KeyboardSnapshot& dst) {
+        KeyboardSnapshot prev;
+        if (LastKnownSnapshot(prev) && prev.identity.family == KeyboardFamily::IlovbeeB87) {
+            dst.hasLighting = prev.hasLighting;
+            dst.effectId = prev.effectId;
+            dst.brightness = prev.brightness;
+            dst.speed = prev.speed;
+            dst.colorSlot = prev.colorSlot;
+            dst.activeColorHex = prev.activeColorHex;
+            dst.hasSettings = prev.hasSettings;
+            dst.winKeyLocked = prev.winKeyLocked;
+            dst.sleepMinutes = prev.sleepMinutes;
+            dst.knobLightingMode = prev.knobLightingMode;
+            dst.osMode = prev.osMode;
+        }
+    };
 
     if (!gotIdentityReply) {
-        // Receiver is present, but keyboard did not answer 0x05 (asleep or powered off).
         snap.connected = false;
         snap.asleep = true;
-        if (snap.identity.family == KeyboardFamily::IlovbeeB87 && _hasLastSnapshot) {
-            snap.hasLighting = _lastSnapshot.hasLighting;
-            snap.effectId = _lastSnapshot.effectId;
-            snap.brightness = _lastSnapshot.brightness;
-            snap.speed = _lastSnapshot.speed;
-            snap.colorSlot = _lastSnapshot.colorSlot;
-            snap.activeColorHex = _lastSnapshot.activeColorHex;
-            snap.hasSettings = _lastSnapshot.hasSettings;
-            snap.winKeyLocked = _lastSnapshot.winKeyLocked;
-            snap.sleepMinutes = _lastSnapshot.sleepMinutes;
-            snap.knobLightingMode = _lastSnapshot.knobLightingMode;
-            snap.osMode = _lastSnapshot.osMode;
-        }
-        _lastSnapshot = snap;
-        _hasLastSnapshot = true;
+        if (snap.identity.family == KeyboardFamily::IlovbeeB87) carryPreviousLightingAndSettings(snap);
+        StoreLastSnapshot(snap);
         return snap;
     }
 
@@ -644,16 +804,14 @@ KeyboardSnapshot ByKeyboardClient::ReadSnapshot(bool forceRescan, bool respectUs
         return snap;
     }
 
-    // On warm polls with cached identity, reading 0x44 directly verifies link
-    // liveness and fetches lighting/settings in one round trip.
     if (forceRescan) {
         bool linkOnline = false;
         bool statusAnswered = QueryLinkOnlineLocked(sess.handle.Get(), linkOnline);
         if (!statusAnswered || !linkOnline) {
             snap.connected = false;
             snap.asleep = true;
-            _lastSnapshot = snap;
-            _hasLastSnapshot = true;
+            carryPreviousLightingAndSettings(snap);
+            StoreLastSnapshot(snap);
             return snap;
         }
         Sleep(30);
@@ -668,37 +826,27 @@ KeyboardSnapshot ByKeyboardClient::ReadSnapshot(bool forceRescan, bool respectUs
         std::memcpy(_cachedCfg.data(), cfgVec.data(), kLedConfigLen);
         _hasCachedCfg = true;
 
-        // Read palette once per session (or on forceRescan) to keep routine polls fast.
-        if (!_hasCachedPal || forceRescan) {
+        if (!_hasCachedPal || _cachedPalLen != kPaletteLen || forceRescan) {
             Sleep(100);
             std::vector<uint8_t> palVec;
-            if (ReadBlockLocked(sess.handle.Get(), kCmdReadPalette, palVec, kPaletteLen, forceRescan ? 3 : 2)) {
+            if (ReadBlockLocked(sess.handle.Get(), kCmdReadPalette, palVec, kPaletteLen, forceRescan ? 3 : 2) &&
+                ValidatePalette(palVec, false)) {
                 std::memcpy(_cachedPal.data(), palVec.data(), kPaletteLen);
+                _cachedPalLen = kPaletteLen;
                 _hasCachedPal = true;
             }
         }
-        DecodeLedConfig(_cachedCfg, _hasCachedPal ? std::span<const uint8_t>(_cachedPal) : std::span<const uint8_t>{},
+        DecodeLedConfig(_cachedCfg,
+                        _hasCachedPal ? std::span<const uint8_t>(_cachedPal.data(), _cachedPalLen)
+                                      : std::span<const uint8_t>{},
                         snap);
     } else {
         snap.asleep = true;
         snap.connected = false;
-        if (_hasLastSnapshot && _lastSnapshot.identity.family == KeyboardFamily::IlovbeeB87) {
-            snap.hasLighting = _lastSnapshot.hasLighting;
-            snap.effectId = _lastSnapshot.effectId;
-            snap.brightness = _lastSnapshot.brightness;
-            snap.speed = _lastSnapshot.speed;
-            snap.colorSlot = _lastSnapshot.colorSlot;
-            snap.activeColorHex = _lastSnapshot.activeColorHex;
-            snap.hasSettings = _lastSnapshot.hasSettings;
-            snap.winKeyLocked = _lastSnapshot.winKeyLocked;
-            snap.sleepMinutes = _lastSnapshot.sleepMinutes;
-            snap.knobLightingMode = _lastSnapshot.knobLightingMode;
-            snap.osMode = _lastSnapshot.osMode;
-        }
+        carryPreviousLightingAndSettings(snap);
     }
 
-    _lastSnapshot = snap;
-    _hasLastSnapshot = true;
+    StoreLastSnapshot(snap);
     return snap;
 }
 
@@ -717,63 +865,131 @@ bool ByKeyboardClient::ApplyLighting(bool enabled, const std::string& modeName, 
     }
 
     if (sess.isWired) {
+        SyncTransportCache(true);
+        if (!_hasCachedWiredIdentity || _cachedWiredIdentity.family != KeyboardFamily::IlovbeeB87) {
+            err = "不支持写入此有线型号";
+            return false;
+        }
+
         std::array<uint8_t, kLedConfigLen> cfg{};
-        if (!WiredReadBlock(sess.handle.Get(), kWiredReadLed, cfg.data(), cfg.size()) ||
-            !ValidateLedConfig(cfg, false)) {
+        if (!WiredReadValidatedLed(sess.handle.Get(), cfg, 3)) {
+            _cachedWiredPath.clear();
+            _hasCachedWiredIdentity = false;
             err = "读取有线配置失败";
             return false;
         }
-        std::array<uint8_t, kPaletteLen> pal{};
-        if (_hasCachedPal) {
+
+        std::array<uint8_t, kWiredPaletteLen> pal{};
+        if (_hasCachedPal && _cachedPalLen == kWiredPaletteLen) {
             pal = _cachedPal;
         } else {
-            Sleep(30);
-            if (!WiredReadBlock(sess.handle.Get(), kWiredReadPalette, pal.data(), pal.size())) {
+            if (!WiredReadValidatedPalette(sess.handle.Get(), pal, 3)) {
                 err = "读取有线调色板失败";
                 return false;
             }
+            _cachedPal = pal;
+            _cachedPalLen = kWiredPaletteLen;
+            _hasCachedPal = true;
         }
+
         const auto origCfg = cfg;
         bool palChanged = false;
-        if (!PatchLedAndPalette(cfg, pal, enabled, modeName, r, g, b, brightnessPercent, speed1to5, palChanged)) {
+        if (!PatchLedAndPalette(cfg, std::span<uint8_t>(pal.data(), kWiredPaletteLen), enabled, modeName, r, g, b,
+                                brightnessPercent, speed1to5, palChanged)) {
             err = "配置块校验失败";
             return false;
         }
+
         if (palChanged) {
-            if (!WiredWriteBlock(sess.handle.Get(), kWiredWritePalette, pal.data(), pal.size())) {
-                err = "写入有线调色板失败";
+            bool palVerified = false;
+            for (int attempt = 0; attempt < 2 && !palVerified; ++attempt) {
+                Sleep(attempt == 0 ? 120 : 150);
+                if (!WiredWriteBlock(sess.handle.Get(), kWiredWritePalette, 0, pal.data(), kWiredPaletteLen)) {
+                    err = "写入有线调色板失败";
+                    continue;
+                }
+                Sleep(60);
+                std::array<uint8_t, kWiredPaletteLen> verifyPal{};
+                if (WiredReadValidatedPalette(sess.handle.Get(), verifyPal, 2)) {
+                    bool match = true;
+                    for (int eff : kSharedColorEffects) {
+                        const size_t off = static_cast<size_t>(eff) * kPaletteColors * 3u;
+                        if (verifyPal[off] != pal[off] || verifyPal[off + 1] != pal[off + 1] ||
+                            verifyPal[off + 2] != pal[off + 2]) {
+                            match = false;
+                            break;
+                        }
+                    }
+                    if (match) {
+                        pal = verifyPal;
+                        palVerified = true;
+                    }
+                }
+            }
+            if (!palVerified) {
+                if (err.empty()) err = "有线调色板回读校验失败";
                 return false;
             }
             _cachedPal = pal;
+            _cachedPalLen = kWiredPaletteLen;
             _hasCachedPal = true;
-            Sleep(250);
         }
+
         if (palChanged || cfg != origCfg) {
-            if (!WiredWriteBlock(sess.handle.Get(), kWiredWriteLed, cfg.data(), cfg.size())) {
-                err = "写入有线灯效失败";
+            const size_t slotOff = 56u + static_cast<size_t>(cfg[10]) * 2u;
+            bool cfgVerified = false;
+            for (int attempt = 0; attempt < 2 && !cfgVerified; ++attempt) {
+                Sleep(60);
+                if (!WiredWriteBlock(sess.handle.Get(), kWiredWriteLed, 0, cfg.data(), cfg.size())) {
+                    err = "写入有线灯效失败";
+                    continue;
+                }
+                Sleep(60);
+                std::array<uint8_t, kLedConfigLen> verifyCfg{};
+                if (WiredReadValidatedLed(sess.handle.Get(), verifyCfg, 2) && verifyCfg[10] == cfg[10] &&
+                    verifyCfg[slotOff] == cfg[slotOff] && verifyCfg[slotOff + 1] == cfg[slotOff + 1]) {
+                    cfg = verifyCfg;
+                    cfgVerified = true;
+                }
+            }
+            if (!cfgVerified) {
+                if (err.empty()) err = "有线灯效回读校验失败";
                 return false;
             }
         }
+
         _cachedCfg = cfg;
         _hasCachedCfg = true;
+
+        KeyboardSnapshot snap;
+        snap.connected = true;
+        snap.receiverPresent = true;
+        snap.asleep = false;
+        snap.isWired = true;
+        snap.vendorId = kWiredVid;
+        snap.productId = kWiredPid;
+        snap.deviceName = "ilovbee B87";
+        snap.identity = _cachedWiredIdentity;
+        DecodeLedConfig(_cachedCfg, std::span<const uint8_t>(_cachedPal.data(), _cachedPalLen), snap);
+        StoreLastSnapshot(snap);
         return true;
     }
 
     // 2.4G wireless: verify identity before writing anything.
-    if (!_hasCachedIdentity) {
+    SyncTransportCache(false);
+    if (!_hasCachedWirelessIdentity) {
         KeyboardIdentity id;
         if (!QueryIdentityLocked(sess.handle.Get(), id) || id.family != KeyboardFamily::IlovbeeB87) {
             err = "键盘休眠或型号不匹配";
             return false;
         }
-        _cachedIdentity = id;
-        _hasCachedIdentity = true;
-    } else if (_cachedIdentity.family != KeyboardFamily::IlovbeeB87) {
+        _cachedWirelessIdentity = id;
+        _hasCachedWirelessIdentity = true;
+    } else if (_cachedWirelessIdentity.family != KeyboardFamily::IlovbeeB87) {
         err = "不支持写入此型号";
         return false;
     }
 
-    // Strictly Read-Modify-Write the live 128-byte wireless config block.
     std::vector<uint8_t> liveCfgVec;
     if (!ReadBlockLocked(sess.handle.Get(), kCmdReadLed, liveCfgVec, kLedConfigLen, 2) ||
         !ValidateLedConfig(liveCfgVec, true)) {
@@ -785,22 +1001,25 @@ bool ByKeyboardClient::ApplyLighting(bool enabled, const std::string& modeName, 
     const auto origCfg = cfg;
 
     std::array<uint8_t, kPaletteLen> pal{};
-    if (_hasCachedPal) {
-        pal = _cachedPal;
+    if (_hasCachedPal && _cachedPalLen == kPaletteLen) {
+        std::memcpy(pal.data(), _cachedPal.data(), kPaletteLen);
     } else {
         Sleep(100);
         std::vector<uint8_t> livePalVec;
-        if (!ReadBlockLocked(sess.handle.Get(), kCmdReadPalette, livePalVec, kPaletteLen, 2)) {
+        if (!ReadBlockLocked(sess.handle.Get(), kCmdReadPalette, livePalVec, kPaletteLen, 2) ||
+            !ValidatePalette(livePalVec, false)) {
             err = "读取调色板失败";
             return false;
         }
         std::memcpy(pal.data(), livePalVec.data(), kPaletteLen);
-        _cachedPal = pal;
+        std::memcpy(_cachedPal.data(), pal.data(), kPaletteLen);
+        _cachedPalLen = kPaletteLen;
         _hasCachedPal = true;
     }
 
     bool palChanged = false;
-    if (!PatchLedAndPalette(cfg, pal, enabled, modeName, r, g, b, brightnessPercent, speed1to5, palChanged)) {
+    if (!PatchLedAndPalette(cfg, std::span<uint8_t>(pal.data(), kPaletteLen), enabled, modeName, r, g, b,
+                            brightnessPercent, speed1to5, palChanged)) {
         err = "灯效配置校验失败";
         return false;
     }
@@ -808,17 +1027,31 @@ bool ByKeyboardClient::ApplyLighting(bool enabled, const std::string& modeName, 
     if (palChanged) {
         Sleep(80);
         if (!WriteBlockLocked(sess.handle.Get(), kCmdSetPalette, pal, err)) return false;
-        _cachedPal = pal;
+        std::memcpy(_cachedPal.data(), pal.data(), kPaletteLen);
+        _cachedPalLen = kPaletteLen;
         _hasCachedPal = true;
         Sleep(180);
     }
 
-    // Avoid redundant non-volatile writes when the keyboard already matches.
     if (palChanged || cfg != origCfg) {
+        if (!palChanged) Sleep(50);
         if (!WriteBlockLocked(sess.handle.Get(), kCmdSetLed, cfg, err)) return false;
+        Sleep(60);
     }
     _cachedCfg = cfg;
     _hasCachedCfg = true;
+
+    KeyboardSnapshot snap;
+    snap.connected = true;
+    snap.receiverPresent = true;
+    snap.asleep = false;
+    snap.isWired = false;
+    snap.vendorId = kWirelessVid;
+    snap.productId = kWirelessPid;
+    snap.deviceName = "ilovbee B87";
+    snap.identity = _cachedWirelessIdentity;
+    DecodeLedConfig(_cachedCfg, std::span<const uint8_t>(_cachedPal.data(), _cachedPalLen), snap);
+    StoreLastSnapshot(snap);
     return true;
 }
 
@@ -838,33 +1071,72 @@ bool ByKeyboardClient::ApplySettings(int sleepMinutes, bool knobLightingMode, bo
     const uint8_t sleepUnits = static_cast<uint8_t>(std::clamp(sleepMinutes, 0, 20) * 2);
 
     if (sess.isWired) {
+        SyncTransportCache(true);
+        if (!_hasCachedWiredIdentity || _cachedWiredIdentity.family != KeyboardFamily::IlovbeeB87) {
+            err = "不支持写入此有线型号";
+            return false;
+        }
         std::array<uint8_t, kLedConfigLen> cfg{};
-        if (!WiredReadBlock(sess.handle.Get(), kWiredReadLed, cfg.data(), cfg.size()) ||
-            !ValidateLedConfig(cfg, false)) {
+        if (!WiredReadValidatedLed(sess.handle.Get(), cfg, 3)) {
             err = "读取有线配置失败";
             return false;
         }
+        const auto origCfg = cfg;
         cfg[15] = winKeyLocked ? 1u : 0u;
         cfg[24] = sleepUnits;
         cfg[26] = knobLightingMode ? 1u : 0u;
-        if (!WiredWriteBlock(sess.handle.Get(), kWiredWriteLed, cfg.data(), cfg.size())) {
-            err = "写入键盘设置失败";
-            return false;
+
+        if (cfg != origCfg) {
+            bool verified = false;
+            for (int attempt = 0; attempt < 2 && !verified; ++attempt) {
+                Sleep(60);
+                if (!WiredWriteBlock(sess.handle.Get(), kWiredWriteLed, 0, cfg.data(), cfg.size())) {
+                    err = "写入键盘设置失败";
+                    continue;
+                }
+                Sleep(60);
+                std::array<uint8_t, kLedConfigLen> verifyCfg{};
+                if (WiredReadValidatedLed(sess.handle.Get(), verifyCfg, 2) && verifyCfg[15] == cfg[15] &&
+                    verifyCfg[24] == cfg[24] && verifyCfg[26] == cfg[26]) {
+                    cfg = verifyCfg;
+                    verified = true;
+                }
+            }
+            if (!verified) {
+                if (err.empty()) err = "键盘设置回读校验失败";
+                return false;
+            }
         }
         _cachedCfg = cfg;
         _hasCachedCfg = true;
+
+        KeyboardSnapshot snap;
+        snap.connected = true;
+        snap.receiverPresent = true;
+        snap.asleep = false;
+        snap.isWired = true;
+        snap.vendorId = kWiredVid;
+        snap.productId = kWiredPid;
+        snap.deviceName = "ilovbee B87";
+        snap.identity = _cachedWiredIdentity;
+        DecodeLedConfig(_cachedCfg,
+                        _hasCachedPal ? std::span<const uint8_t>(_cachedPal.data(), _cachedPalLen)
+                                      : std::span<const uint8_t>{},
+                        snap);
+        StoreLastSnapshot(snap);
         return true;
     }
 
-    if (!_hasCachedIdentity) {
+    SyncTransportCache(false);
+    if (!_hasCachedWirelessIdentity) {
         KeyboardIdentity id;
         if (!QueryIdentityLocked(sess.handle.Get(), id) || id.family != KeyboardFamily::IlovbeeB87) {
             err = "键盘休眠或型号不匹配";
             return false;
         }
-        _cachedIdentity = id;
-        _hasCachedIdentity = true;
-    } else if (_cachedIdentity.family != KeyboardFamily::IlovbeeB87) {
+        _cachedWirelessIdentity = id;
+        _hasCachedWirelessIdentity = true;
+    } else if (_cachedWirelessIdentity.family != KeyboardFamily::IlovbeeB87) {
         err = "不支持写入此型号";
         return false;
     }
@@ -883,10 +1155,27 @@ bool ByKeyboardClient::ApplySettings(int sleepMinutes, bool knobLightingMode, bo
     cfg[26] = knobLightingMode ? 1u : 0u;
 
     if (cfg != origCfg) {
+        Sleep(50);
         if (!WriteBlockLocked(sess.handle.Get(), kCmdSetLed, cfg, err)) return false;
+        Sleep(60);
     }
     _cachedCfg = cfg;
     _hasCachedCfg = true;
+
+    KeyboardSnapshot snap;
+    snap.connected = true;
+    snap.receiverPresent = true;
+    snap.asleep = false;
+    snap.isWired = false;
+    snap.vendorId = kWirelessVid;
+    snap.productId = kWirelessPid;
+    snap.deviceName = "ilovbee B87";
+    snap.identity = _cachedWirelessIdentity;
+    DecodeLedConfig(_cachedCfg,
+                    _hasCachedPal ? std::span<const uint8_t>(_cachedPal.data(), _cachedPalLen)
+                                  : std::span<const uint8_t>{},
+                    snap);
+    StoreLastSnapshot(snap);
     return true;
 }
 
