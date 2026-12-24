@@ -415,6 +415,8 @@ private:
     bool _hasCoalescedLight = false;
     LightingRequest _coalescedLightReq;
     std::string _coalescedLightLabel;
+    uint64_t _coalescedLightGen = 0;
+    uint64_t _coalescedKbGen = 0;
     bool _hasCoalescedKbPreview = false;
     KbRamPreviewReq _coalescedKbPreview{};
     ULONGLONG _kbCommitDue = 0;
@@ -440,8 +442,10 @@ private:
     std::atomic<bool> _mouseForceRescan{false};
     std::atomic<uint64_t> _mouseWriteGen{0};
     std::atomic<bool> _kbRefreshPending{false};
+    std::atomic<bool> _kbWiredCheckPending{false};
     std::atomic<bool> _kbForceRescan{false};
     std::atomic<uint64_t> _kbWriteGen{0};
+    std::atomic<uint64_t> _kbSettingGen{0};
     UniqueHandle _mouseWorker;
 
     static DWORD WINAPI MbWorkerThunk(LPVOID param);
@@ -507,7 +511,7 @@ private:
     LRESULT HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp);
     ControlId HitTest(float dipX, float dipY, HitRect* outRect = nullptr) const;
     void HandleClick(ControlId id);
-    void UpdateSliderFromMouse(float dipX, bool commit);
+    bool UpdateSliderFromMouse(float dipX, bool commit);
     static bool IsSlider(ControlId id);
     void SetMasterLighting(bool on);
     void SelectBoardColor(const std::string& hex);
@@ -539,7 +543,7 @@ private:
     void SetSelectedFanMode(bool manual);
     void ApplyTypedHex();
     int FindDpiPresetSlot(int dpi) const;
-    void QueueMouseWrite(std::function<void(uint64_t)> fn, bool dpi = false);
+    void QueueMouseWrite(std::function<void(uint64_t)> fn, bool dpi = false, bool isMouseWrite = true);
     void FinishMouseWrite(uint64_t gen, bool ok, const std::string& status);
     void ApplyDpi(int dpi);
     void ApplyTypedDpi();

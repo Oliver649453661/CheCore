@@ -2,7 +2,8 @@
 
 #include "core/types.hpp"
 #include <windows.h>
-#include <map>
+#include <climits>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -67,7 +68,12 @@ struct JsonValue {
         return nullptr;
     }
     std::string AsString(const std::string& def = "") const { return type == Type::String ? str : def; }
-    int AsInt(int def = 0) const { return type == Type::Number ? (int)num : def; }
+    int AsInt(int def = 0) const {
+        if (type != Type::Number || !std::isfinite(num)) return def;
+        if (num >= (double)INT_MAX) return INT_MAX;
+        if (num <= (double)INT_MIN) return INT_MIN;
+        return (int)num;
+    }
     bool AsBool(bool def = false) const { return type == Type::Bool ? b : def; }
 };
 
@@ -105,6 +111,7 @@ public:
     SnapshotShmClient() = default;
     ~SnapshotShmClient() { Close(); }
     bool OpenOrCreate(bool create, const wchar_t* name = kShmName);
+    bool OpenReadOnly(const wchar_t* name = kShmName);
     void Close();
     bool IsOpen() const { return _view != nullptr; }
     void SetDaemon(HWND hwnd, bool admin);

@@ -10,9 +10,14 @@
 namespace checore {
 
 static constexpr UINT_PTR kTimerMousePoll = 101;
-static constexpr UINT_PTR kTimerMemTrim = 102;
 static constexpr UINT_PTR kTimerPowerResume = 103;
 static constexpr GUID kDisplayStatus = {0x2b84c20e, 0xad23, 0x4ddf, {0x93,0xdb,0x05,0xff,0xbd,0x7e,0xfc,0xa5}};
+
+static bool IsPanelWindow(HWND hw) {
+    if (!hw || !IsWindow(hw)) return false;
+    wchar_t cls[32]{};
+    return GetClassNameW(hw, cls, 32) > 0 && std::wcscmp(cls, L"CheCore_D2D_Panel") == 0;
+}
 
 enum MenuCmdId : UINT {
     CMD_OPEN_PANEL = 1001,
@@ -169,15 +174,15 @@ void TrayDaemon::UpdateTrayIconAndTip(bool checkLowBattery) {
     const bool tipChanged = (tip != _lastTipText);
     if (!iconChanged && !tipChanged && !triggerLowWarn) return;
 
+    bool replacedIcon = false;
     HICON old = nullptr;
     if (iconChanged) {
-        old = _trayHicon;
-        _trayHicon = CreateBatteryTrayIcon(_lastMouse, _config.lowBatteryThreshold, _lightTaskbar, lights);
-        if (_trayHicon)
+        HICON nextIcon = CreateBatteryTrayIcon(_lastMouse, _config.lowBatteryThreshold, _lightTaskbar, lights);
+        if (nextIcon) {
+            old = _trayHicon;
+            _trayHicon = nextIcon;
             _lastIconSig = iconSig;
-        else {
-            _trayHicon = old;
-            old = nullptr;
+            replacedIcon = true;
         }
     }
     _lastTipText = tip;
@@ -186,7 +191,7 @@ void TrayDaemon::UpdateTrayIconAndTip(bool checkLowBattery) {
     nid.cbSize = sizeof(nid);
     nid.hWnd = _hwnd;
     nid.uID = 1;
-    nid.uFlags = (iconChanged ? NIF_ICON : 0) | (tipChanged ? NIF_TIP : 0);
+    nid.uFlags = (replacedIcon ? NIF_ICON : 0) | (tipChanged ? NIF_TIP : 0);
     if (nid.uFlags == 0) nid.uFlags = NIF_TIP;
     nid.hIcon = _trayHicon;
     wcsncpy(nid.szTip, tip.c_str(), _countof(nid.szTip) - 1);
@@ -221,7 +226,7 @@ void TrayDaemon::ToggleOrOpenPanel(bool forceOpen) {
     SharedSnapshotShm cur = {};
     if (_shm.ReadCopy(cur)) {
         HWND panelHwnd = reinterpret_cast<HWND>((uintptr_t)cur.panelHwnd);
-        if (panelHwnd && IsWindow(panelHwnd)) {
+        if (IsPanelWindow(panelHwnd)) {
             if (!forceOpen) {
                 PostMessageW(panelHwnd, WM_APP_CLOSE_PANEL, 0, 0);
             } else {
@@ -250,7 +255,12 @@ void TrayDaemon::ToggleOrOpenPanel(bool forceOpen) {
 }
 
 void TrayDaemon::ShowContextMenu() {
-    _config = AppConfig::Load();
+    AppConfig loaded = AppConfig::Load();
+    if (!loaded.loadFailed) _config = std::move(loaded);
+    const bool menuToggleNextOn = !_config.lightsEnabled;
+    int menuDpis[5];
+    for (int i = 0; i < 5; ++i) menuDpis[i] = _config.dpiPresets[i];
+
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
 
@@ -261,39 +271,42 @@ void TrayDaemon::ShowContextMenu() {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, CMD_OPEN_PANEL, L"打开控制面板");
 
-    HMENU dpiMenu = CreatePopupMenu();
-    for (int i = 0; i < 5; i++) {
-        wchar_t lbl[32];
-        std::swprintf(lbl, 32, L"%d DPI", _config.dpiPresets[i]);
-        UINT fl = MF_STRING;
-        if (_lastMouse.connected && _lastMouse.hasDpi && _lastMouse.currentDpi == _config.dpiPresets[i])
-            fl |= MF_CHECKED;
-        AppendMenuW(dpiMenu, fl, CMD_DPI_BASE + i, lbl);
+    if (HMENU dpiMenu = CreatePopupMenu()) {
+        for (int i = 0; i < 5; i++) {
+            wchar_t lbl[32];
+            std::swprintf(lbl, 32, L"%d DPI", menuDpis[i]);
+            UINT fl = MF_STRING;
+            if (_lastMouse.connected && _lastMouse.hasDpi && _lastMouse.currentDpi == menuDpis[i])
+                fl |= MF_CHECKED;
+            AppendMenuW(dpiMenu, fl, CMD_DPI_BASE + i, lbl);
+        }
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)dpiMenu, L"鼠标 DPI");
     }
-    AppendMenuW(menu, MF_POPUP, (UINT_PTR)dpiMenu, L"鼠标 DPI");
 
-    HMENU rrMenu = CreatePopupMenu();
-    for (int i = 0; i < 4; i++) {
-        wchar_t lbl[32];
-        std::swprintf(lbl, 32, L"%d Hz", kMenuRates[i]);
-        UINT fl = MF_STRING;
-        if (_lastMouse.connected && _lastMouse.hasReportRate && _lastMouse.currentReportRateHz == kMenuRates[i])
-            fl |= MF_CHECKED;
-        AppendMenuW(rrMenu, fl, CMD_RATE_BASE + i, lbl);
+    if (HMENU rrMenu = CreatePopupMenu()) {
+        for (int i = 0; i < 4; i++) {
+            wchar_t lbl[32];
+            std::swprintf(lbl, 32, L"%d Hz", kMenuRates[i]);
+            UINT fl = MF_STRING;
+            if (_lastMouse.connected && _lastMouse.hasReportRate && _lastMouse.currentReportRateHz == kMenuRates[i])
+                fl |= MF_CHECKED;
+            AppendMenuW(rrMenu, fl, CMD_RATE_BASE + i, lbl);
+        }
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)rrMenu, L"回报率");
     }
-    AppendMenuW(menu, MF_POPUP, (UINT_PTR)rrMenu, L"回报率");
 
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, CMD_TOGGLE_LIGHTS, _config.lightsEnabled ? L"一键全关灯" : L"恢复全部灯光");
 
     if (_isAdmin) {
-        HMENU fanMenu = CreatePopupMenu();
-        for (int i = 0; i < 5; i++) {
-            UINT fl = MF_STRING;
-            if (ToLowerAscii(_config.fanProfile) == ToLowerAscii(kFanIds[i])) fl |= MF_CHECKED;
-            AppendMenuW(fanMenu, fl, CMD_FAN_BASE + i, kFanLabels[i]);
+        if (HMENU fanMenu = CreatePopupMenu()) {
+            for (int i = 0; i < 5; i++) {
+                UINT fl = MF_STRING;
+                if (ToLowerAscii(_config.fanProfile) == ToLowerAscii(kFanIds[i])) fl |= MF_CHECKED;
+                AppendMenuW(fanMenu, fl, CMD_FAN_BASE + i, kFanLabels[i]);
+            }
+            AppendMenuW(menu, MF_POPUP, (UINT_PTR)fanMenu, L"主板风扇档位");
         }
-        AppendMenuW(menu, MF_POPUP, (UINT_PTR)fanMenu, L"主板风扇档位");
     }
 
     AppendMenuW(menu, MF_STRING, CMD_REFRESH_ALL, L"重探全部硬件");
@@ -305,42 +318,46 @@ void TrayDaemon::ShowContextMenu() {
     SetForegroundWindow(_hwnd);
     UINT cmd = TrackPopupMenuEx(menu, TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
                                 pt.x, pt.y, _hwnd, nullptr);
-    PostMessageW(_hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
+    if (!_hwnd) return;
+    PostMessageW(_hwnd, WM_NULL, 0, 0);
 
     if (cmd == CMD_OPEN_PANEL) {
         ToggleOrOpenPanel(true);
     } else if (cmd == CMD_TOGGLE_LIGHTS) {
-        bool nextOn = !_config.lightsEnabled;
-        _config.SetLightsEnabled(nextOn);
-        SpawnOneShotHelper(nextOn ? L"--lights-on" : L"--lights-off", false);
-        UpdateTrayIconAndTip(false);
+        if (SpawnOneShotHelper(menuToggleNextOn ? L"--lights-on" : L"--lights-off", false) != 0) {
+            _config.SetLightsEnabled(menuToggleNextOn);
+            UpdateTrayIconAndTip(false);
+        }
     } else if (cmd == CMD_REFRESH_ALL) {
         EnqueueMouseRefresh(true);
         SpawnOneShotHelper(L"--refresh-mb", false);
     } else if (cmd == CMD_EXIT) {
         PostMessageW(_hwnd, WM_APP_EXIT_DAEMON, 0, 0);
-    } else if (cmd >= CMD_DPI_BASE && cmd < CMD_DPI_BASE + 5) {
-        int dpi = _config.dpiPresets[cmd - CMD_DPI_BASE];
+    } else if (cmd >= CMD_DPI_BASE && cmd < CMD_DPI_BASE + 5 && _mouseQSignal.Valid()) {
+        int dpi = menuDpis[cmd - CMD_DPI_BASE];
         {
             std::lock_guard<std::mutex> lk(_mouseQMutex);
             _mouseQ.push([this, dpi]() {
                 std::string err;
-                _mouse.SetDpi(dpi, err);
+                if (_mouse.SetDpi(dpi, err)) _shm.WriteMouseSetting(dpi, 0);
                 _mouseRefreshPending = true;
             });
         }
         SetEvent(_mouseQSignal.Get());
-    } else if (cmd >= CMD_RATE_BASE && cmd < CMD_RATE_BASE + 4) {
+    } else if (cmd >= CMD_RATE_BASE && cmd < CMD_RATE_BASE + 4 && _mouseQSignal.Valid()) {
         int hz = kMenuRates[cmd - CMD_RATE_BASE];
         {
             std::lock_guard<std::mutex> lk(_mouseQMutex);
             _mouseQ.push([this, hz]() {
                 std::string err;
                 if (_mouse.SetReportRateHz(hz, err)) {
+                    _shm.WriteMouseSetting(0, hz);
                     auto config = AppConfig::Load();
-                    config.preferredReportRateHz = hz;
-                    config.Save(err);
+                    if (!config.loadFailed) {
+                        config.preferredReportRateHz = hz;
+                        config.Save(err);
+                    }
                 }
                 _mouseRefreshPending = true;
             });
@@ -373,6 +390,8 @@ void TrayDaemon::MouseWorkerLoop() {
                 live = std::exchange(_pendingLight, std::nullopt);
                 generation = _lightGeneration.load();
                 due = 0;
+            } else if (_wakeLightDue.exchange(false) && live) {
+                due = 0;
             }
             if (!_mouseQ.empty()) {
                 task = std::move(_mouseQ.front());
@@ -385,13 +404,16 @@ void TrayDaemon::MouseWorkerLoop() {
 
         if (WaitForSingleObject(_stopEvent.Get(), 0) == WAIT_OBJECT_0) break;
         if (!task && !doRefresh) {
+            const bool dispOn = _displayOn.load();
             const auto now = GetTickCount64();
-            if (live && now >= due && _displayOn.load()) {
+            if (live && now >= due && dispOn) {
                 const auto wait = _keyboard.PumpLighting(*live, {&_lightGeneration, generation}, _displayOn.load());
                 due = wait == INFINITE ? UINT64_MAX : GetTickCount64() + wait;
+                _livePumping.store(due != UINT64_MAX, std::memory_order_relaxed);
                 continue;
             }
-            const DWORD timeout = live && due != UINT64_MAX && _displayOn.load()
+            _livePumping.store(live && due != UINT64_MAX && dispOn, std::memory_order_relaxed);
+            const DWORD timeout = live && due != UINT64_MAX && dispOn
                                     ? static_cast<DWORD>(due > now ? due - now : 0) : INFINITE;
             DWORD w = WaitForMultipleObjects(2, waits, FALSE, timeout);
             if (w == WAIT_OBJECT_0) break;
@@ -463,20 +485,32 @@ LRESULT TrayDaemon::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
             UpdateTrayIconAndTip(true);
-            TrimProcessMemory();
+            if (!_livePumping.load(std::memory_order_relaxed)) TrimProcessMemory();
             return 0;
         }
 
         case WM_APP_SYNC_FROM_PANEL: {
-            if (!wp) _config = AppConfig::Load();
+            if (!wp) {
+                AppConfig loaded = AppConfig::Load();
+                if (!loaded.loadFailed) _config = std::move(loaded);
+                if (_hwnd && _config.mousePollIntervalSeconds != _activeMousePollSec) {
+                    _activeMousePollSec = _config.mousePollIntervalSeconds;
+                    SetTimer(_hwnd, kTimerMousePoll, (UINT)(_activeMousePollSec * 1000), nullptr);
+                }
+            }
+            const bool wasKbConnected = _lastKeyboard.connected;
             SharedSnapshotShm copy{};
             if (_shm.ReadCopy(copy)) {
                 SnapshotShmClient::DecodeMouse(copy, _lastMouse);
                 SnapshotShmClient::DecodeKeyboard(copy, _lastKeyboard);
                 _keyboard.SyncPanelSnapshot(_lastKeyboard);
+                if (!wasKbConnected && _lastKeyboard.connected && _mouseQSignal.Valid()) {
+                    _wakeLightDue.store(true);
+                    SetEvent(_mouseQSignal.Get());
+                }
             }
             UpdateTrayIconAndTip(true);
-            TrimProcessMemory();
+            if (!_livePumping.load(std::memory_order_relaxed)) TrimProcessMemory();
             return 0;
         }
 
@@ -496,26 +530,29 @@ LRESULT TrayDaemon::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_APP_COMMIT_KB_LIGHT: {
-            _config = AppConfig::Load();
-            if (_mouseQSignal.Valid()) {
-                {
-                    std::lock_guard<std::mutex> lk(_mouseQMutex);
-                    const auto epoch = static_cast<uint32_t>(wp);
-                    const auto light = ByKeyboardClient::Lighting::FromRequest(LightingRequest::FromConfig(_config, false));
-                    if (!epoch || !b87::IsDarkIdle(light.Preview().effect)) return 0;
-                    _mouseQ.push([this, epoch, light]() {
-                        std::string err;
-                        if (_keyboard.ApplyLighting(light, false, err, {}, epoch)) {
-                            KeyboardSnapshot kb;
-                            if (_keyboard.LastKnownSnapshot(kb)) {
-                                _shm.WriteKeyboard(kb);
-                                if (_hwnd) PostMessageW(_hwnd, WM_APP_SYNC_FROM_PANEL, 1, 0);
-                            }
+            const auto epoch = static_cast<uint32_t>(wp);
+            if (!epoch || !_mouseQSignal.Valid()) return 0;
+            AppConfig loaded = AppConfig::Load();
+            if (loaded.loadFailed) return 0;
+            _config = std::move(loaded);
+            const auto light = ByKeyboardClient::Lighting::FromRequest(LightingRequest::FromConfig(_config, false));
+            if (!b87::IsDarkIdle(light.Preview().effect)) return 0;
+            {
+                std::lock_guard<std::mutex> lk(_mouseQMutex);
+                _pendingLight = light.Preview();
+                ++_lightGeneration;
+                _mouseQ.push([this, epoch, light]() {
+                    std::string err;
+                    if (_keyboard.ApplyLighting(light, false, err, {}, epoch)) {
+                        KeyboardSnapshot kb;
+                        if (_keyboard.LastKnownSnapshot(kb)) {
+                            _shm.WriteKeyboard(kb);
+                            if (_hwnd) PostMessageW(_hwnd, WM_APP_SYNC_FROM_PANEL, 1, 0);
                         }
-                    });
-                }
-                SetEvent(_mouseQSignal.Get());
+                    }
+                });
             }
+            SetEvent(_mouseQSignal.Get());
             UpdateTrayIconAndTip(false);
             return 0;
         }
@@ -539,33 +576,46 @@ LRESULT TrayDaemon::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == kTimerMousePoll) {
                 SharedSnapshotShm cur = {};
                 HWND panelHwnd = _shm.ReadCopy(cur) ? reinterpret_cast<HWND>((uintptr_t)cur.panelHwnd) : nullptr;
-                if (!panelHwnd || !IsWindow(panelHwnd)) {
+                if (!IsPanelWindow(panelHwnd)) {
                     EnqueueMouseRefresh(false);
                 }
-            } else if (wp == kTimerMemTrim) {
-                TrimProcessMemory();
             } else if (wp == kTimerPowerResume) {
                 KillTimer(_hwnd, kTimerPowerResume);
                 EnqueueMouseRefresh(true);
-                SpawnOneShotHelper(L"--apply-saved", false);
+                SpawnOneShotHelper(_config.applyOnStartup ? L"--apply-saved" : L"--refresh-mb", false);
             }
             return 0;
 
         case WM_DISPLAYCHANGE:
             _lastIconSig = UINT64_MAX;
-            [[fallthrough]];
-        case WM_THEMECHANGED:
-        case WM_SETTINGCHANGE:
             _lightTaskbar = IsWindowsLightTheme(L"SystemUsesLightTheme");
             UpdateTrayIconAndTip(false);
-            TrimProcessMemory();
             return 0;
+        case WM_THEMECHANGED:
+        case WM_SETTINGCHANGE: {
+            if (msg == WM_SETTINGCHANGE && lp != 0 &&
+                _wcsicmp(reinterpret_cast<LPCWSTR>(lp), L"ImmersiveColorSet") != 0 &&
+                _wcsicmp(reinterpret_cast<LPCWSTR>(lp), L"WindowMetrics") != 0) {
+                return 0;
+            }
+            const bool nextLight = IsWindowsLightTheme(L"SystemUsesLightTheme");
+            const uint64_t nextSig = BatteryIconKey(_lastMouse, _config.lowBatteryThreshold, nextLight,
+                                                    theme::Lights::FromConfig(_config));
+            if (nextLight != _lightTaskbar || nextSig != _lastIconSig) {
+                _lightTaskbar = nextLight;
+                UpdateTrayIconAndTip(false);
+                if (!_livePumping.load(std::memory_order_relaxed)) TrimProcessMemory();
+            }
+            return 0;
+        }
 
         case WM_POWERBROADCAST:
             if (wp == PBT_POWERSETTINGCHANGE && lp) {
                 const auto* info = reinterpret_cast<const POWERBROADCAST_SETTING*>(lp);
                 if (IsEqualGUID(info->PowerSetting, kDisplayStatus) && info->DataLength == sizeof(DWORD)) {
-                    _displayOn = info->Data[0] != 0;
+                    const bool nowOn = info->Data[0] != 0;
+                    const bool wasOn = _displayOn.exchange(nowOn);
+                    if (!wasOn && nowOn) _wakeLightDue.store(true);
                     if (_mouseQSignal.Valid()) SetEvent(_mouseQSignal.Get());
                 }
             }
@@ -599,7 +649,6 @@ void TrayDaemon::ShutdownGracefully() {
 
     if (_hwnd) {
         KillTimer(_hwnd, kTimerMousePoll);
-        KillTimer(_hwnd, kTimerMemTrim);
         KillTimer(_hwnd, kTimerPowerResume);
     }
 
@@ -607,7 +656,7 @@ void TrayDaemon::ShutdownGracefully() {
     SharedSnapshotShm cur = {};
     if (_shm.ReadCopy(cur)) {
         HWND panelHwnd = reinterpret_cast<HWND>((uintptr_t)cur.panelHwnd);
-        if (panelHwnd && IsWindow(panelHwnd)) {
+        if (IsPanelWindow(panelHwnd)) {
             SendMessageTimeoutW(panelHwnd, WM_APP_CLOSE_PANEL, 0, 0, SMTO_ABORTIFHUNG, 500, nullptr);
         }
         // Restore safe autonomous fan curves on exit if any manual channel override was applied
@@ -679,7 +728,7 @@ int TrayDaemon::Run() {
     AddTrayIcon();
 
     _mouseWorkerThread.Reset(CreateThread(
-        nullptr, 64 * 1024, &TrayDaemon::MouseWorkerThunk, this,
+        nullptr, 256 * 1024, &TrayDaemon::MouseWorkerThunk, this,
         STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr));
 
     if (!_mouseWorkerThread.Valid()) return 1;
@@ -702,8 +751,8 @@ int TrayDaemon::Run() {
         if (!b87::IsDarkIdle(scene.effect)) PostMessageW(_hwnd, WM_APP_KB_LIVE, b87::Pack(scene), scene.speed);
     }
 
-    SetTimer(_hwnd, kTimerMousePoll, (UINT)(_config.mousePollIntervalSeconds * 1000), nullptr);
-    SetTimer(_hwnd, kTimerMemTrim, 60000, nullptr); // low-frequency fallback; active work trims immediately
+    _activeMousePollSec = _config.mousePollIntervalSeconds;
+    SetTimer(_hwnd, kTimerMousePoll, (UINT)(_activeMousePollSec * 1000), nullptr);
     TrimProcessMemory();
 
     // Zero-extra-thread message loop: multiplexes Win32 messages & cross-instance _showEvent directly
@@ -712,6 +761,7 @@ int TrayDaemon::Run() {
     while (running) {
         DWORD waitCount = showH ? 1 : 0;
         DWORD w = MsgWaitForMultipleObjects(waitCount, waitCount ? &showH : nullptr, FALSE, INFINITE, QS_ALLINPUT);
+        if (w == WAIT_FAILED) break;
         if (waitCount && w == WAIT_OBJECT_0) {
             ToggleOrOpenPanel(true);
         }

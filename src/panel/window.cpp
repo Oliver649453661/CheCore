@@ -34,18 +34,33 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE: {
         if (!_openedTick || _closing) break;
+        bool needPaint = false;
         if (msg == WM_DPICHANGED) {
-            _dpi = float(HIWORD(wp));
+            _dpi = std::max(96.0f, float(HIWORD(wp)));
             ReleaseSurface();
+            needPaint = true;
         }
         MONITORINFO mon{};
         mon.cbSize = sizeof(mon);
-        if (GetMonitorInfoW(MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST), &mon)) _workAreaPx = mon.rcWork;
-        if (msg == WM_SETTINGCHANGE && _config.theme == "auto") {
-            _isDark = _config.ResolveIsDarkTheme();
-            if (_useDwmAcrylic) ApplyDwmBackdrop();
+        if (GetMonitorInfoW(MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST), &mon) &&
+            !EqualRect(&_workAreaPx, &mon.rcWork)) {
+            _workAreaPx = mon.rcWork;
+            needPaint = true;
         }
-        RequestPaint();
+        if (msg == WM_SETTINGCHANGE) {
+            BOOL anim = TRUE;
+            if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &anim, 0))
+                _animateSelection = anim != FALSE;
+            if (_config.theme == "auto") {
+                const bool nextDark = _config.ResolveIsDarkTheme();
+                if (nextDark != _isDark) {
+                    _isDark = nextDark;
+                    if (_useDwmAcrylic) ApplyDwmBackdrop();
+                    needPaint = true;
+                }
+            }
+        }
+        if (needPaint) RequestPaint();
         return 0;
     }
     case WM_PAINT: {
@@ -170,8 +185,7 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
                 _dragTrackX = hr.x;
                 _dragTrackW = hr.w;
                 if (id == CID_DPI_SLIDER) _dpiBeforeDrag = _pendingDpi;
-                UpdateSliderFromMouse(dx, false);
-                PaintControls(id);
+                if (!UpdateSliderFromMouse(dx, false)) PaintControls(id);
             } else if (hadTooltip) {
                 RequestPaint();
             } else {
@@ -265,9 +279,8 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
                 if (!_snap.keyboard.connected || _snap.keyboard.isBluetooth) {
                     _kbRefreshPending = true;
                     SetEvent(_mouseQSignal.Get());
-                } else if (_snap.keyboard.isWired && !ByKeyboardClient::IsWiredDevicePresent()) {
-                    _kbForceRescan = true;
-                    _kbRefreshPending = true;
+                } else if (_snap.keyboard.isWired) {
+                    _kbWiredCheckPending = true;
                     SetEvent(_mouseQSignal.Get());
                 }
             } else {
@@ -425,6 +438,7 @@ int D2dPanelApp::RunInteractive() {
     // Mouse is the initial page. Keyboard state hydrates from shared memory on open
     // without touching USB HID (wired Feature reads cause a visible LED blink on B87).
     if (!StartWorkers()) {
+        _shm.SetPanel(nullptr);
         ClosePanel();
         return 1;
     }
@@ -434,6 +448,7 @@ int D2dPanelApp::RunInteractive() {
     if (!autoStartCached) {
         std::lock_guard<std::mutex> lk(_mbQMutex);
         _mbQ.push([this]() {
+            if (_closing) return;
             bool en = IsAutoStartEnabled();
             _shm.SetAutoStartState(en);
             PostUi([this, en]() {

@@ -25,6 +25,7 @@ constexpr uint16_t kCompxVid = 0x3554;
 constexpr uint16_t kSinoWealthVid = 0x258A;
 
 std::vector<HidDeviceInfo> EnumerateByVid(uint16_t vid, uint16_t pidFilter = 0);
+std::vector<HidDeviceInfo> EnumerateByVidMetadata(uint16_t vid, uint16_t pidFilter = 0);
 std::vector<HidDeviceInfo> EnumerateLogitechHidppLongDevices();
 std::vector<HidDeviceInfo> EnumerateByVidOverlapped(uint16_t vid, uint16_t pidFilter = 0);
 
@@ -36,7 +37,7 @@ bool SetFeature(HANDLE h, const uint8_t* buf, size_t len);
 bool GetFeature(HANDLE h, uint8_t* buf, size_t len);
 
 bool WriteReport(HANDLE h, const uint8_t* report, size_t len, DWORD timeoutMs);
-bool ReadReport(HANDLE h, uint8_t* buf, size_t len, DWORD timeoutMs);
+bool ReadReport(HANDLE h, uint8_t* buf, size_t len, DWORD timeoutMs, DWORD* outBytesRead = nullptr);
 } // namespace hid
 
 } // namespace checore

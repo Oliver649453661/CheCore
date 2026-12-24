@@ -41,6 +41,20 @@ struct JsonParser {
         return false;
     }
 
+    bool ReadHex4(unsigned& cp) {
+        if (p + 4 > s.size()) return false;
+        cp = 0;
+        for (int i = 0; i < 4; i++) {
+            char h = s[p++];
+            cp <<= 4;
+            if (h >= '0' && h <= '9') cp |= (unsigned)(h - '0');
+            else if (h >= 'a' && h <= 'f') cp |= (unsigned)(h - 'a' + 10);
+            else if (h >= 'A' && h <= 'F') cp |= (unsigned)(h - 'A' + 10);
+            else return false;
+        }
+        return true;
+    }
+
     bool ParseString(std::string& out) {
         if (p >= s.size() || s[p] != '"') return false;
         p++;
@@ -48,6 +62,7 @@ struct JsonParser {
         while (p < s.size()) {
             char c = s[p++];
             if (c == '"') return true;
+            if ((unsigned char)c < 0x20) return false;
             if (c == '\\') {
                 if (p >= s.size()) return false;
                 char e = s[p++];
@@ -61,22 +76,29 @@ struct JsonParser {
                     case 'r': out.push_back('\r'); break;
                     case 't': out.push_back('\t'); break;
                     case 'u': {
-                        if (p + 4 > s.size()) return false;
                         unsigned cp = 0;
-                        for (int i = 0; i < 4; i++) {
-                            char h = s[p++];
-                            cp <<= 4;
-                            if (h >= '0' && h <= '9') cp |= (unsigned)(h - '0');
-                            else if (h >= 'a' && h <= 'f') cp |= (unsigned)(h - 'a' + 10);
-                            else if (h >= 'A' && h <= 'F') cp |= (unsigned)(h - 'A' + 10);
-                            else return false;
+                        if (!ReadHex4(cp)) return false;
+                        if (cp >= 0xD800 && cp <= 0xDBFF) {
+                            if (p + 2 > s.size() || s[p] != '\\' || s[p + 1] != 'u') return false;
+                            p += 2;
+                            unsigned lo = 0;
+                            if (!ReadHex4(lo) || lo < 0xDC00 || lo > 0xDFFF) return false;
+                            cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+                        } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                            return false;
                         }
-                        if (cp < 0x80) out.push_back((char)cp);
-                        else if (cp < 0x800) {
+                        if (cp < 0x80) {
+                            out.push_back((char)cp);
+                        } else if (cp < 0x800) {
                             out.push_back((char)(0xC0 | (cp >> 6)));
                             out.push_back((char)(0x80 | (cp & 0x3F)));
-                        } else {
+                        } else if (cp < 0x10000) {
                             out.push_back((char)(0xE0 | (cp >> 12)));
+                            out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+                            out.push_back((char)(0x80 | (cp & 0x3F)));
+                        } else {
+                            out.push_back((char)(0xF0 | (cp >> 18)));
+                            out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
                             out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
                             out.push_back((char)(0x80 | (cp & 0x3F)));
                         }
@@ -95,19 +117,38 @@ struct JsonParser {
         size_t start = p;
         if (s[p] == '-') p++;
         if (p >= s.size() || s[p] < '0' || s[p] > '9') return false;
-        while (p < s.size() && s[p] >= '0' && s[p] <= '9') p++;
+        if (s[p] == '0') {
+            p++;
+            if (p < s.size() && s[p] >= '0' && s[p] <= '9') return false;
+        } else {
+            while (p < s.size() && s[p] >= '0' && s[p] <= '9') p++;
+        }
         if (p < s.size() && s[p] == '.') {
             p++;
+            if (p >= s.size() || s[p] < '0' || s[p] > '9') return false;
             while (p < s.size() && s[p] >= '0' && s[p] <= '9') p++;
         }
         if (p < s.size() && (s[p] == 'e' || s[p] == 'E')) {
             p++;
             if (p < s.size() && (s[p] == '+' || s[p] == '-')) p++;
+            if (p >= s.size() || s[p] < '0' || s[p] > '9') return false;
             while (p < s.size() && s[p] >= '0' && s[p] <= '9') p++;
         }
+        const size_t len = p - start;
+        std::string tmp;
+        const char* numStr = nullptr;
+        char stackBuf[128];
+        if (len < sizeof(stackBuf)) {
+            std::memcpy(stackBuf, s.data() + start, len);
+            stackBuf[len] = '\0';
+            numStr = stackBuf;
+        } else {
+            tmp.assign(s.data() + start, len);
+            numStr = tmp.c_str();
+        }
         char* endPtr = nullptr;
-        double v = std::strtod(s.c_str() + start, &endPtr);
-        if (endPtr == s.c_str() + start) return false;
+        double v = std::strtod(numStr, &endPtr);
+        if (endPtr != numStr + len || !std::isfinite(v)) return false;
         out = JsonValue::MakeDouble(v);
         return true;
     }
@@ -188,11 +229,15 @@ void DumpJsonRec(const JsonValue& v, bool pretty, int indent, std::string& out) 
         case JsonValue::Type::Null: out += "null"; break;
         case JsonValue::Type::Bool: out += (v.b ? "true" : "false"); break;
         case JsonValue::Type::Number: {
+            if (!std::isfinite(v.num)) {
+                out += "null";
+                break;
+            }
             char buf[64];
             if (std::fabs(v.num - std::round(v.num)) < 1e-9 && std::fabs(v.num) < 1e15)
                 std::snprintf(buf, sizeof(buf), "%lld", (long long)std::llround(v.num));
             else
-                std::snprintf(buf, sizeof(buf), "%.6g", v.num);
+                std::snprintf(buf, sizeof(buf), "%.15g", v.num);
             out += buf;
             break;
         }

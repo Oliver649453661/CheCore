@@ -28,12 +28,15 @@ struct DynOleApi {
     void    (WINAPI* pVariantInit)(VARIANTARG*) = nullptr;
     HRESULT (WINAPI* pVariantClear)(VARIANTARG*) = nullptr;
 
-    bool loaded = false;
+    std::mutex loadMtx;
+    std::atomic<bool> loaded{false};
 
     bool EnsureLoaded() {
-        if (loaded) return true;
-        ole32 = LoadLibraryW(L"ole32.dll");
-        oleaut32 = LoadLibraryW(L"oleaut32.dll");
+        if (loaded.load(std::memory_order_acquire)) return true;
+        std::lock_guard<std::mutex> lk(loadMtx);
+        if (loaded.load(std::memory_order_relaxed)) return true;
+        if (!ole32) ole32 = LoadLibraryW(L"ole32.dll");
+        if (!oleaut32) oleaut32 = LoadLibraryW(L"oleaut32.dll");
         if (!ole32 || !oleaut32) return false;
         pCoInitializeEx = reinterpret_cast<decltype(pCoInitializeEx)>(reinterpret_cast<void*>(GetProcAddress(ole32, "CoInitializeEx")));
         pCoUninitialize = reinterpret_cast<decltype(pCoUninitialize)>(reinterpret_cast<void*>(GetProcAddress(ole32, "CoUninitialize")));
@@ -44,9 +47,10 @@ struct DynOleApi {
         pSysFreeString = reinterpret_cast<decltype(pSysFreeString)>(reinterpret_cast<void*>(GetProcAddress(oleaut32, "SysFreeString")));
         pVariantInit = reinterpret_cast<decltype(pVariantInit)>(reinterpret_cast<void*>(GetProcAddress(oleaut32, "VariantInit")));
         pVariantClear = reinterpret_cast<decltype(pVariantClear)>(reinterpret_cast<void*>(GetProcAddress(oleaut32, "VariantClear")));
-        loaded = pCoInitializeEx && pCoUninitialize && pCoInitializeSecurity && pCoCreateInstance &&
-                 pCoSetProxyBlanket && pSysAllocString && pSysFreeString && pVariantInit && pVariantClear;
-        return loaded;
+        const bool ok = pCoInitializeEx && pCoUninitialize && pCoInitializeSecurity && pCoCreateInstance &&
+                        pCoSetProxyBlanket && pSysAllocString && pSysFreeString && pVariantInit && pVariantClear;
+        loaded.store(ok, std::memory_order_release);
+        return ok;
     }
 };
 
@@ -130,8 +134,7 @@ bool ReadFastScalar(IWbemClassObject* outObj, LONG handle, long cimType, uint32_
     ComPtr<IWbemObjectAccess> acc;
     if (FAILED(outObj->QueryInterface(kIidIWbemObjAccess, (void**)acc.Put())) || !acc) return false;
     switch (cimType) {
-        case CIM_UINT8:
-        case CIM_SINT8: {
+        case CIM_UINT8: {
             BYTE b = 0;
             LONG readBytes = 0;
             if (SUCCEEDED(acc->ReadPropertyValue(handle, 1, &readBytes, &b)) && readBytes == 1) {
@@ -140,12 +143,29 @@ bool ReadFastScalar(IWbemClassObject* outObj, LONG handle, long cimType, uint32_
             }
             return false;
         }
-        case CIM_UINT16:
-        case CIM_SINT16: {
+        case CIM_SINT8: {
+            BYTE b = 0;
+            LONG readBytes = 0;
+            if (SUCCEEDED(acc->ReadPropertyValue(handle, 1, &readBytes, &b)) && readBytes == 1) {
+                out = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(b)));
+                return true;
+            }
+            return false;
+        }
+        case CIM_UINT16: {
             uint16_t w = 0;
             LONG readBytes = 0;
             if (SUCCEEDED(acc->ReadPropertyValue(handle, 2, &readBytes, reinterpret_cast<BYTE*>(&w))) && readBytes == 2) {
                 out = w;
+                return true;
+            }
+            return false;
+        }
+        case CIM_SINT16: {
+            int16_t w = 0;
+            LONG readBytes = 0;
+            if (SUCCEEDED(acc->ReadPropertyValue(handle, 2, &readBytes, reinterpret_cast<BYTE*>(&w))) && readBytes == 2) {
+                out = static_cast<uint32_t>(static_cast<int32_t>(w));
                 return true;
             }
             return false;
@@ -167,9 +187,9 @@ bool ReadFastScalar(IWbemClassObject* outObj, LONG handle, long cimType, uint32_
 bool ExtractUint32FromVariant(const VARIANT& v, uint32_t& out) {
     switch (v.vt) {
         case VT_UI1: out = v.bVal; return true;
-        case VT_I1:  out = (uint8_t)v.cVal; return true;
+        case VT_I1:  out = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(v.cVal))); return true;
         case VT_UI2: out = v.uiVal; return true;
-        case VT_I2:  out = (uint16_t)v.iVal; return true;
+        case VT_I2:  out = static_cast<uint32_t>(static_cast<int32_t>(v.iVal)); return true;
         case VT_UI4: out = v.ulVal; return true;
         case VT_I4:  out = (uint32_t)v.lVal; return true;
         case VT_UINT: out = v.uintVal; return true;
@@ -365,13 +385,15 @@ void AcpiWmiBridge::DisconnectLocked() {
     relMethod(_mSmbWriteByte);
     relMethod(_mSmbWriteWord);
     _outPioData = {};
-    _outSmbRet = {};
+    _outSmbReadRet = {};
+    _outSmbWriteByteRet = {};
+    _outSmbWriteWordRet = {};
 
     relBstr(_bstrInstPath);
     relObj(_gsaClass);
     if (_svc) { _svc->Release(); _svc = nullptr; }
     _instancePath.clear();
-    _available = false;
+    _available.store(false, std::memory_order_relaxed);
 }
 
 void AcpiWmiBridge::Disconnect() {
@@ -419,11 +441,11 @@ void AcpiWmiBridge::CacheMethodTemplatesLocked() {
         }
     };
 
-    cacheOne(L"PIORead8",     _mPioRead8,     &_outPioData, L"data");
-    cacheOne(L"PIOWrite8",    _mPioWrite8,    nullptr,      nullptr);
-    cacheOne(L"SMBReadByte",  _mSmbReadByte,  &_outSmbRet,  L"ret");
-    cacheOne(L"SMBWriteByte", _mSmbWriteByte, nullptr,      nullptr);
-    cacheOne(L"SMBWriteWord", _mSmbWriteWord, nullptr,      nullptr);
+    cacheOne(L"PIORead8",     _mPioRead8,     &_outPioData,         L"data");
+    cacheOne(L"PIOWrite8",    _mPioWrite8,    nullptr,              nullptr);
+    cacheOne(L"SMBReadByte",  _mSmbReadByte,  &_outSmbReadRet,      L"ret");
+    cacheOne(L"SMBWriteByte", _mSmbWriteByte, &_outSmbWriteByteRet, L"ret");
+    cacheOne(L"SMBWriteWord", _mSmbWriteWord, &_outSmbWriteWordRet, L"ret");
 }
 
 bool AcpiWmiBridge::ExecCachedLocked(wchar_t* methodBstr, IWbemClassObject* inObj, IWbemClassObject** outObj) {
@@ -437,7 +459,7 @@ bool AcpiWmiBridge::Connect() {
 }
 
 bool AcpiWmiBridge::EnsureConnectedLocked() {
-    if (_available && _svc && _gsaClass && _bstrInstPath) return true;
+    if (_available.load(std::memory_order_relaxed) && _svc && _gsaClass && _bstrInstPath) return true;
     DisconnectLocked();
 
     // Fast fail-closed short-circuit: avoid loading ole32/oleaut32/wbemprox (~40ms + 8MB) when unprivileged!
@@ -451,12 +473,14 @@ bool AcpiWmiBridge::EnsureConnectedLocked() {
         return false;
     }
 
-    if (!_comOwned) {
+    if (!_comOwned && _comThreadId == 0) {
         HRESULT hrInit = Ole().pCoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (hrInit == S_OK || hrInit == S_FALSE) {
             _comOwned = true;
             _comThreadId = GetCurrentThreadId();
-        } else if (hrInit != RPC_E_CHANGED_MODE) {
+        } else if (hrInit == RPC_E_CHANGED_MODE) {
+            _comThreadId = GetCurrentThreadId();
+        } else {
             _lastError = "COM 初始化失败";
             return false;
         }
@@ -545,7 +569,7 @@ bool AcpiWmiBridge::EnsureConnectedLocked() {
         return false;
     }
 
-    _available = true;
+    _available.store(true, std::memory_order_relaxed);
     _lastError.clear();
     return true;
 }
@@ -689,7 +713,7 @@ bool AcpiWmiBridge::SmbReadByteOk(uint8_t bus, uint8_t addr7, uint8_t cmd, uint8
         return false;
     }
     uint32_t raw = 0xFFFFFFFFu;
-    if (_outSmbRet.valid && ReadFastScalar(outObj.p, _outSmbRet.handle, _outSmbRet.cimType, raw)) {
+    if (_outSmbReadRet.valid && ReadFastScalar(outObj.p, _outSmbReadRet.handle, _outSmbReadRet.cimType, raw)) {
         if (raw > 0xFFu) return false;
         outVal = (uint8_t)raw;
         return true;
@@ -721,7 +745,8 @@ bool AcpiWmiBridge::SmbWriteByteOk(uint8_t bus, uint8_t addr7, uint8_t cmd, uint
         return false;
     }
     uint32_t raw = 0;
-    if (_outSmbRet.valid && ReadFastScalar(outObj.p, _outSmbRet.handle, _outSmbRet.cimType, raw)) {
+    if (_outSmbWriteByteRet.valid &&
+        ReadFastScalar(outObj.p, _outSmbWriteByteRet.handle, _outSmbWriteByteRet.cimType, raw)) {
         return raw == 1u;
     }
     return ExtractRet32(outObj.p, raw) && raw == 1u;
@@ -749,7 +774,8 @@ bool AcpiWmiBridge::SmbWriteWordOk(uint8_t bus, uint8_t addr7, uint8_t cmd, uint
         return false;
     }
     uint32_t raw = 0;
-    if (_outSmbRet.valid && ReadFastScalar(outObj.p, _outSmbRet.handle, _outSmbRet.cimType, raw)) {
+    if (_outSmbWriteWordRet.valid &&
+        ReadFastScalar(outObj.p, _outSmbWriteWordRet.handle, _outSmbWriteWordRet.cimType, raw)) {
         return raw == 1u;
     }
     return ExtractRet32(outObj.p, raw) && raw == 1u;

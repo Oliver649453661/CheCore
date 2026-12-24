@@ -2,6 +2,7 @@
 
 #include "core/util.hpp"
 #include <windows.h>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -44,7 +45,7 @@ public:
     void Disconnect();
     // Releases all WMI COM proxies and calls CoUninitialize on the exact thread that initialized COM
     void ShutdownOnCurrentThread();
-    bool IsAvailable() const { return _available; }
+    bool IsAvailable() const { return _available.load(std::memory_order_relaxed); }
     std::string LastError() const;
 
     bool AcquireIsaLock(BusLockGuard& guard, DWORD timeoutMs, std::string& err) const;
@@ -62,7 +63,7 @@ public:
 
 private:
     mutable std::mutex _lock;
-    bool _available = false;
+    std::atomic<bool> _available{false};
     bool _comOwned = false;
     DWORD _comThreadId = 0;
     std::string _lastError;
@@ -91,7 +92,9 @@ private:
     CachedMethodIn _mSmbWriteByte;
     CachedMethodIn _mSmbWriteWord;
     FastPropSlot _outPioData;
-    FastPropSlot _outSmbRet;
+    FastPropSlot _outSmbReadRet;
+    FastPropSlot _outSmbWriteByteRet;
+    FastPropSlot _outSmbWriteWordRet;
     bool _pioWriteNoOutUnsupported = false;
 
     bool EnsureConnectedLocked();

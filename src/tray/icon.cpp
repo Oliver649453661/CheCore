@@ -23,15 +23,19 @@ bool Bolt(float x, float y) {
 } // namespace
 
 uint64_t BatteryIconKey(const MouseSnapshot& mouse, int lowThreshold, bool lightTaskbar, theme::Lights lights) {
-    const uint64_t flags =
-        unsigned(mouse.connected) | (unsigned(mouse.hasBattery) << 1) | (unsigned(lightTaskbar) << 2);
-    return flags | (uint64_t(uint8_t(mouse.batteryPercent)) << 8) | (uint64_t(uint8_t(mouse.chargingState)) << 16) |
-           (uint64_t(uint8_t(lowThreshold)) << 24) | (uint64_t(lights.Primary()) << 32) |
-           (uint64_t(lights.Spectrum()) << 3);
+    const int size = std::clamp(GetSystemMetrics(SM_CXSMICON), 16, 48);
+    const int pct = (mouse.connected && mouse.hasBattery) ? std::clamp(mouse.batteryPercent, 0, 100) : 0;
+    const int low = std::clamp(lowThreshold, 0, 100);
+    const uint64_t flags = unsigned(mouse.connected) | (unsigned(mouse.hasBattery) << 1) |
+                           (unsigned(lightTaskbar) << 2) | (unsigned(lights.Spectrum()) << 3);
+    return flags | (uint64_t(uint8_t(pct)) << 8) | (uint64_t(uint8_t(mouse.chargingState)) << 16) |
+           (uint64_t(uint8_t(low)) << 24) | (uint64_t(lights.Primary() & 0x00FFFFFFu) << 32) |
+           (uint64_t(uint8_t(size)) << 56) | (uint64_t(lights.Primary() ? 1u : 0u) << 4);
 }
 
 void RasterizeBattery(uint32_t* out, int size, const MouseSnapshot& mouse, int lowThreshold, bool lightTaskbar,
                       theme::Lights lights) {
+    if (!out || size <= 0) return;
     const bool known = mouse.connected && mouse.hasBattery;
     const int pct = known ? std::clamp(mouse.batteryPercent, 0, 100) : 0;
     const bool charging = known && mouse.IsCharging();
@@ -66,12 +70,13 @@ void RasterizeBattery(uint32_t* out, int size, const MouseSnapshot& mouse, int l
                         c = frame;
                     else if (pct && Inside(x, y, 3.4f, 7.25f, 3.4f + level, 16.75f, std::min(level / 2, 1.5f))) {
                         if (band) {
-                            const auto stop = size_t((x - 3.4f) * band->size() / level);
+                            const auto stop = size_t(std::max(0.0f, x - 3.4f) * band->size() / level);
                             c = (*band)[std::min(stop, band->size() - 1)];
                         } else
                             c = signal;
                     }
-                    if (charging && Bolt(x, y)) c = x <= 3.4f + level && y >= 7.25f && y <= 16.75f ? sign : frame;
+                    if (charging && Bolt(x, y))
+                        c = pct && x <= 3.4f + level && y >= 7.25f && y <= 16.75f ? sign : frame;
                     if (!known && y >= 8 && y <= 16) {
                         if (mouse.connected) {
                             if (Inside(x, y, 6.8f, 10.2f, 14.7f, 14.7f, 1) ||
@@ -109,10 +114,11 @@ HICON CreateBatteryTrayIcon(const MouseSnapshot& mouse, int lowThreshold, bool l
         return nullptr;
     }
     RasterizeBattery(static_cast<uint32_t*>(data), size, mouse, lowThreshold, lightTaskbar, lights);
+    uint16_t maskBits[48 * 3]{}; // Zero-initialized WORD-aligned 1bpp AND mask (max 48x48)
     ICONINFO icon{};
     icon.fIcon = TRUE;
     icon.hbmColor = bmp;
-    icon.hbmMask = CreateBitmap(size, size, 1, 1, nullptr);
+    icon.hbmMask = CreateBitmap(size, size, 1, 1, maskBits);
     HICON result = icon.hbmMask ? CreateIconIndirect(&icon) : nullptr;
     DeleteObject(bmp);
     if (icon.hbmMask) DeleteObject(icon.hbmMask);

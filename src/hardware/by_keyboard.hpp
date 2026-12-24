@@ -57,7 +57,8 @@ public:
     static KeyboardIdentity DecodeWiredIdentity(std::span<const uint8_t> psd6, std::span<const uint8_t> fwInfo = {});
     static bool ValidateLedConfig(std::span<const uint8_t> cfg, bool expectWireless);
     static bool ValidatePalette(std::span<const uint8_t> pal, bool expectWired = false);
-    static bool DecodeLedConfig(std::span<const uint8_t> cfg, std::span<const uint8_t> pal, KeyboardSnapshot& out);
+    static bool DecodeLedConfig(std::span<const uint8_t> cfg, std::span<const uint8_t> pal, KeyboardSnapshot& out,
+                                bool* outKnownColor = nullptr);
     static bool IsEffectSupported(int effectId);
     static int ParseModeToEffectId(const std::string& modeName);
     static std::string EffectIdToModeName(int effectId);
@@ -85,6 +86,7 @@ public:
     };
     // A delayed tray commit must not supersede a more recent panel edit.
     static uint32_t ReserveEpoch();
+    static uint32_t CurrentEpoch();
     bool PreviewLighting(const b87::Scene& target, CancelToken cancel = {}, SnapshotShmClient* shm = nullptr);
     bool ApplyLighting(const Lighting& light, bool saveKeyboard, std::string& err, CancelToken cancel = {},
                        uint32_t reservedEpoch = 0);
@@ -116,6 +118,7 @@ private:
     bool AcquireSession(bool forceRescan, HidSession& out, bool& receiverFound);
     bool EnsureWirelessB87Locked(HANDLE h, std::string& err);
     void SyncTransportCache(bool isWired);
+    void ApplyPendingPanelSyncLocked();
     void LoadSharedCacheLocked(bool isWired);
     void SaveSharedCacheLocked(bool isWired);
     bool IsEpochCancelled(uint32_t myEpoch, CancelToken cancel) const;
@@ -151,6 +154,7 @@ private:
     mutable std::mutex _cacheLock;
     KeyboardSnapshot _lastSnapshot;
     bool _hasLastSnapshot = false;
+    bool _panelSyncPending = false;
 
     bool _cachedTransportWired = false;
     std::array<uint8_t, kWiredPaletteLen> _cachedPal{};

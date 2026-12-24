@@ -13,7 +13,7 @@ void D2dPanelApp::SelectPage(Page page) {
         _footerTone = 0;
     }
     _scrollOffset = 0;
-    _reveal = _focusedInput = _keyFocus = _hoverId = CID_NONE;
+    _reveal = _focusedInput = _keyFocus = _hoverId = _sliderAnimId = CID_NONE;
     _tooltipShown = _confirmFlashVisible = _confirmLightVisible = false;
     if (_hwnd) {
         KillTimer(_hwnd, kTimerHoverTip);
@@ -27,13 +27,11 @@ void D2dPanelApp::SelectPage(Page page) {
                      nullptr);
         }
         if (!_demo && (page == Page::Keyboard || page == Page::Lighting)) {
-            bool needKbPoll = !_snap.keyboard.connected || _snap.keyboard.isBluetooth;
-            if (!needKbPoll && _snap.keyboard.isWired && !ByKeyboardClient::IsWiredDevicePresent()) {
-                needKbPoll = true;
-                _kbForceRescan = true;
-            }
-            if (needKbPoll) {
+            if (!_snap.keyboard.connected || _snap.keyboard.isBluetooth) {
                 _kbRefreshPending = true;
+                SetEvent(_mouseQSignal.Get());
+            } else if (_snap.keyboard.isWired) {
+                _kbWiredCheckPending = true;
                 SetEvent(_mouseQSignal.Get());
             }
         }
@@ -121,7 +119,7 @@ void D2dPanelApp::CancelDrag() {
     RequestPaint();
 }
 
-void D2dPanelApp::UpdateSliderFromMouse(float dipX, bool commit) {
+bool D2dPanelApp::UpdateSliderFromMouse(float dipX, bool commit) {
     float usable = std::max(10.0f, _dragTrackW - 2.0f * kSliderInset);
     float ratio = ClampF((dipX - (_dragTrackX + kSliderInset)) / usable, 0.0f, 1.0f);
     bool changed = false;
@@ -219,7 +217,9 @@ void D2dPanelApp::UpdateSliderFromMouse(float dipX, bool commit) {
             RepaintViewport(FanDrawerY() + 38, FanDrawerY() + 164);
         else
             PaintControlRow(_draggingSlider, _draggingSlider == CID_DPI_SLIDER ? 42.0f : 3.0f, 3.0f);
+        return true;
     }
+    return false;
 }
 
 void D2dPanelApp::HandleClick(ControlId id) {
@@ -269,7 +269,7 @@ void D2dPanelApp::HandleClick(ControlId id) {
         DispatchLighting(false, lbl, true, wasOff || _config.syncRamWithMotherboard,
                          wasOff || _config.syncKbWithMotherboard);
     } else if (id == CID_LIGHT_HEX_INPUT) {
-        FocusInput(id);
+        if (_focusedInput != id) FocusInput(id);
     } else if (id == CID_LIGHT_HEX_APPLY) {
         ApplyTypedHex();
         return;
@@ -421,7 +421,7 @@ void D2dPanelApp::HandleClick(ControlId id) {
         QueueConfigSave();
         ApplyDpi(_config.dpiPresets[slot]);
     } else if (id == CID_DPI_CUSTOM_INPUT) {
-        FocusInput(id);
+        if (_focusedInput != id) FocusInput(id);
     } else if (id == CID_DPI_CUSTOM_APPLY) {
         ApplyTypedDpi();
         return;
@@ -435,12 +435,15 @@ void D2dPanelApp::HandleClick(ControlId id) {
         } else {
             v = ((v + 25) / 50) * 50;
             _focusedInput = CID_NONE;
+            if (_hwnd) KillTimer(_hwnd, kTimerCaret);
             _config.dpiPresets[_selectedPresetSlot] = v;
             QueueConfigSave();
             if (_snap.mouse.connected && _snap.mouse.hasDpi)
                 ApplyDpi(v);
-            else
+            else {
                 _pendingDpi = v;
+                _dpiEditText = std::to_string(v);
+            }
             SetStatus("档位 #" + std::to_string(_selectedPresetSlot + 1) + " → " + std::to_string(v) + " DPI", 1);
             RepaintViewport(138, kPresetY + 38 + kFineH);
             return;
@@ -524,7 +527,9 @@ void D2dPanelApp::HandleClick(ControlId id) {
 void D2dPanelApp::MoveKeyboardFocus(int delta) {
     if (_hits.empty()) return;
     const int n = int(_hits.size());
-    int i = Hit(_keyFocus) ? _hitIndex[_keyFocus] : delta > 0 ? -1 : 0;
+    const ControlId anchor = Hit(_keyFocus) ? _keyFocus : Hit(_focusedInput) ? _focusedInput : CID_NONE;
+    int i = anchor != CID_NONE ? _hitIndex[anchor] : delta > 0 ? -1 : 0;
+    if (_focusedInput != CID_NONE && _hwnd) KillTimer(_hwnd, kTimerCaret);
     _focusedInput = CID_NONE;
     _hoverId = CID_NONE;
     _tooltipShown = false;
@@ -551,8 +556,13 @@ void D2dPanelApp::HandleKeyDown(WPARAM vk) {
     if (vk == VK_ESCAPE) {
         if (_draggingSlider != CID_NONE)
             CancelDrag();
-        else if (_focusedInput != CID_NONE) {
+        else if (_pressedId != CID_NONE) {
+            _pressedId = CID_NONE;
+            if (_hwnd && GetCapture() == _hwnd) ReleaseCapture();
+            RequestPaint();
+        } else if (_focusedInput != CID_NONE) {
             _focusedInput = CID_NONE;
+            if (_hwnd) KillTimer(_hwnd, kTimerCaret);
             RequestPaint();
         } else if (_confirmFlashVisible || _confirmLightVisible) {
             _confirmFlashVisible = _confirmLightVisible = false;
@@ -659,12 +669,18 @@ void D2dPanelApp::HandleKeyDown(WPARAM vk) {
                 value = _liveRamBri;
                 break;
             case CID_KB_BRI_SLIDER:
+                value = _config.syncKbWithMotherboard
+                            ? ByKeyboardClient::HwBrightnessToPercent(
+                                  ByKeyboardClient::PercentToHwBrightness(_liveBri))
+                            : _liveKbBri;
+                step = 25;
+                break;
             case CID_LIGHT_KB_BRI_SLIDER:
                 value = _liveKbBri;
                 step = 25;
                 break;
             case CID_KB_SPD_SLIDER:
-                value = _liveKbSpd;
+                value = _config.syncKbWithMotherboard ? std::clamp(1 + (_liveSpd - 1) * 4 / 5, 1, 5) : _liveKbSpd;
                 low = 1;
                 high = 5;
                 step = 1;

@@ -11,8 +11,9 @@ Rgb Scale(Rgb rgb, double gain) {
 
 Rgb Spectrum(double phase, uint8_t peak) {
     const double x = (phase - std::floor(phase)) * 6.0;
-    const int band = static_cast<int>(x);
-    const auto rise = static_cast<uint8_t>(std::lround(peak * (x - band)));
+    const int band = std::clamp(static_cast<int>(x), 0, 5);
+    const double frac = std::clamp(x - band, 0.0, 1.0);
+    const auto rise = static_cast<uint8_t>(std::lround(peak * frac));
     const auto fall = static_cast<uint8_t>(peak - rise);
     switch (band) {
     case 0: return {peak, rise, 0};
@@ -60,7 +61,12 @@ bool Unpack(uint64_t word, uint64_t speed, Scene& out) {
     const int effect = int(word >> 24);
     if (effect != 0 && effect != 1 && effect != 2 && effect != 3 && effect != 7 && effect != 8 &&
         effect != 11 && effect != 12) return false;
-    out = {effect, {uint8_t(word >> 16), uint8_t(word >> 8), uint8_t(word)}, int(speed)};
+    Rgb col{uint8_t(word >> 16), uint8_t(word >> 8), uint8_t(word)};
+    if (effect == 0) {
+        col = {};
+        speed = 0;
+    }
+    out = {effect, col, int(speed)};
     return true;
 }
 
@@ -89,9 +95,10 @@ Frame Render(const Scene& scene, uint64_t elapsedMs) {
             frame[i] = Scale(scene.color, star * star * star);
         }
     } else if (IsSpectrum(scene.effect)) {
+        const uint8_t peak = std::max({scene.color[0], scene.color[1], scene.color[2]});
         for (size_t col = 0; col < 21; ++col) {
             const double offset = scene.effect == 3 ? 0.0 : double(col % 16) / 16.0;
-            std::fill_n(frame.begin() + col * 6, 6, Spectrum(offset + phase, scene.color[0]));
+            std::fill_n(frame.begin() + col * 6, 6, Spectrum(offset + phase, peak));
         }
     } else if (scene.effect == 2) {
         frame.fill(Scale(scene.color, 0.54 + 0.46 * std::cos(6.283185307179586 * phase)));

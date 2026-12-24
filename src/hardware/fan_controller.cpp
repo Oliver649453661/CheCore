@@ -105,10 +105,57 @@ bool SuperIoFanController::HasAnyExtraVectorEnabled(const ChannelRegisterState& 
         || (st.bank3EvZdi & 0x3F) != 0;
 }
 
-static bool BootIdsMatch(const std::string& a, const std::string& b) {
+static bool TryParseBootIdUtc100ns(const std::string& s, int64_t& outUtcTicks) {
+    if (s.size() < 14) return false;
+    for (size_t i = 0; i < 14; ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+    }
+    auto num = [&](size_t off, size_t len) -> WORD {
+        unsigned v = 0;
+        for (size_t i = 0; i < len; ++i) v = v * 10u + unsigned(s[off + i] - '0');
+        return static_cast<WORD>(v);
+    };
+    SYSTEMTIME st{};
+    st.wYear = num(0, 4);
+    st.wMonth = num(4, 2);
+    st.wDay = num(6, 2);
+    st.wHour = num(8, 2);
+    st.wMinute = num(10, 2);
+    st.wSecond = num(12, 2);
+    FILETIME ft{};
+    if (!SystemTimeToFileTime(&st, &ft)) return false;
+    int64_t ticks = static_cast<int64_t>((static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime);
+    if (s.size() >= 21 && s[14] == '.') {
+        int64_t usec = 0;
+        bool okUsec = true;
+        for (size_t i = 15; i < 21; ++i) {
+            if (s[i] < '0' || s[i] > '9') { okUsec = false; break; }
+            usec = usec * 10 + (s[i] - '0');
+        }
+        if (okUsec) ticks += usec * 10;
+    }
+    if (s.size() >= 25 && (s[21] == '+' || s[21] == '-') &&
+        s[22] >= '0' && s[22] <= '9' && s[23] >= '0' && s[23] <= '9' && s[24] >= '0' && s[24] <= '9') {
+        int64_t tzMin = (s[22] - '0') * 100 + (s[23] - '0') * 10 + (s[24] - '0');
+        if (s[21] == '+')
+            ticks -= tzMin * 60LL * 10000000LL;
+        else
+            ticks += tzMin * 60LL * 10000000LL;
+    } else {
+        return false;
+    }
+    outUtcTicks = ticks;
+    return true;
+}
+
+bool SuperIoFanController::BootIdsMatch(const std::string& a, const std::string& b) {
     if (a.empty() || b.empty()) return false;
     if (a == b) return true;
-    // Match exact second prefix YYYYMMDDHHMMSS if fractional microseconds differ slightly
+    int64_t utcA = 0, utcB = 0;
+    if (TryParseBootIdUtc100ns(a, utcA) && TryParseBootIdUtc100ns(b, utcB)) {
+        const int64_t diff = utcA >= utcB ? (utcA - utcB) : (utcB - utcA);
+        return diff <= 5LL * 10000000LL; // <= 5s NTP clock adjustment tolerance in UTC
+    }
     return a.size() >= 14 && b.size() >= 14 && a.compare(0, 14, b, 0, 14) == 0;
 }
 
@@ -163,7 +210,8 @@ bool SuperIoFanController::TryLoadBootBaselineFast(const std::string& bootId, st
     auto* dat = j.Find("DatPort");
     if (!cid || !idx || !dat) return false;
     int chip = cid->AsInt(), iPort = idx->AsInt(), dPort = dat->AsInt();
-    if (chip <= 0 || iPort < 0x0100 || iPort >= 0xFFF0 || dPort != iPort + 1) return false;
+    const bool validChip = (chip == 0x8689 || chip == 0x8688 || chip == 0x8686 || chip == 0x8696 || chip == 0x8698);
+    if (!validChip || iPort < 0x0100 || iPort >= 0xFFF0 || dPort != iPort + 1) return false;
     if (!ParseChannelsJson(j, out)) return false;
     outFwVer = j.Find("BiosFwVer") ? j.Find("BiosFwVer")->AsString() : std::string{};
     outChipId = (uint16_t)chip;
@@ -355,7 +403,10 @@ bool SuperIoFanController::EnsureInitializedLocked(std::string& err) {
         _cachedChannels = live;
         _channelCacheValid = true;
         _lastChannelSyncTick = GetTickCount64();
-        if (!bootId.empty() && (!FileExistsW(GetBaselinePath()) || IsBaselineFromDifferentBoot(bootId))) {
+        const bool criticalAuto = (live[0].pwmCtrl & 0x80) != 0 && (live[4].pwmCtrl & 0x80) != 0 &&
+                                  (live[5].pwmCtrl & 0x80) != 0;
+        if (!bootId.empty() && criticalAuto &&
+            (!FileExistsW(GetBaselinePath()) || IsBaselineFromDifferentBoot(bootId))) {
             if (TrySaveBootBaseline(bootId, fwVer, foundChip, foundIdx, foundDat, live)) {
                 trusted = live;
                 trustedOk = true;
@@ -565,6 +616,7 @@ bool SuperIoFanController::WriteManualPercentLocked(EcBankSession& bank, int ind
 
     uint8_t rbPwm = 0, rbCtrl = 0;
     if (!ReadEc(pwmReg, rbPwm, err) || !ReadEc(kPwmCtrl[index], rbCtrl, err) || rbPwm != pwm || (rbCtrl & 0x80) != 0) {
+        _channelCacheValid = false;
         err = std::string(kChNames[index]) + " 定速寄存器回读校验失败";
         return false;
     }
@@ -637,6 +689,7 @@ bool SuperIoFanController::WriteSmartGuardianCurveLocked(EcBankSession& bank, in
     if (!ReadEc(kPwmCtrl[index], rbCtrl, err) || !ReadEc((uint8_t)(sg + 2), rbFull, err) ||
         !ReadEc((uint8_t)(sg + 3), rbStart, err) || !ReadEc((uint8_t)(sg + 4), rbSlope, err) ||
         (rbCtrl & 0x80) == 0 || rbFull != (uint8_t)fTemp || rbStart != startPwm || rbSlope != nextSlopeCtl) {
+        _channelCacheValid = false;
         err = std::string(kChNames[index]) + " 硬件曲线寄存器回读校验失败";
         return false;
     }
@@ -683,25 +736,28 @@ bool SuperIoFanController::ApplyProfile(const std::string& profileName, const Fa
             return false;
         }
         for (int i = 0; i < 6; i++) {
-            if (!RestoreSingleChannelLocked(bank, i, _biosBaseline[i], err)) return false;
+            if (!RestoreSingleChannelLocked(bank, i, _biosBaseline[i], err)) {
+                _channelCacheValid = false;
+                return false;
+            }
         }
         _channelCacheValid = true;
         _lastChannelSyncTick = GetTickCount64();
         return true;
     }
 
-    // Ensure channel snapshot & spinning flags are populated once (reuses fresh cache on repeat calls!)
-    if (!_channelCacheValid) {
-        if (!CaptureAllChannelsLocked(bank, _cachedChannels, err)) return false;
-        _channelCacheValid = true;
-        _lastChannelSyncTick = GetTickCount64();
+    // Always capture live EC state before modifying registers so cross-process or BIOS changes are never skipped.
+    if (!CaptureAllChannelsLocked(bank, _cachedChannels, err)) {
+        _channelCacheValid = false;
+        return false;
     }
-    bool anySpinning = false;
-    for (int i = 0; i < 6; i++) if (_everSeenSpinning[i]) { anySpinning = true; break; }
-    if (!anySpinning) {
+    _channelCacheValid = true;
+    _lastChannelSyncTick = GetTickCount64();
+    if (lo != "custom") {
         std::string ignored;
         if (bank.Select(0, ignored)) {
             for (int i = 0; i < 6; i++) {
+                if (_everSeenSpinning[i]) continue;
                 uint8_t lsb = 0, msb = 0;
                 if (ReadEc(kTachLsb[i], lsb, ignored) && ReadEc(kTachMsb[i], msb, ignored)) {
                     int raw = (msb << 8) | lsb;
@@ -733,6 +789,7 @@ bool SuperIoFanController::ApplyProfile(const std::string& profileName, const Fa
         }
         if (!ok) {
             std::string rb = RollbackChannelsLocked(bank, preWrite, modified);
+            _channelCacheValid = false;
             err = rb.empty() ? ("写入风扇预设失败（已回滚）: " + err) : ("写入失败且回滚不完整: " + err + " / " + rb);
             return false;
         }
@@ -754,13 +811,15 @@ bool SuperIoFanController::SetSingleChannelManual(int channelIndex, int percent,
     if (!_wmi.AcquireIsaLock(isa, 2000, err)) return false;
     EcBankSession bank{ *this };
     if (!bank.Enter(err)) return false;
-    if (!_channelCacheValid) {
-        if (!CaptureAllChannelsLocked(bank, _cachedChannels, err)) return false;
-        _channelCacheValid = true;
+    if (!CaptureAllChannelsLocked(bank, _cachedChannels, err)) {
+        _channelCacheValid = false;
+        return false;
     }
+    _channelCacheValid = true;
     const std::array<ChannelRegisterState, 6> pre = _cachedChannels;
     if (!WriteManualPercentLocked(bank, channelIndex, percent, err)) {
         RollbackChannelsLocked(bank, pre, { channelIndex });
+        _channelCacheValid = false;
         return false;
     }
     _lastChannelSyncTick = GetTickCount64();
@@ -775,15 +834,17 @@ bool SuperIoFanController::SetSingleChannelCurve(int channelIndex, int startTemp
     if (!_wmi.AcquireIsaLock(isa, 2000, err)) return false;
     EcBankSession bank{ *this };
     if (!bank.Enter(err)) return false;
-    if (!_channelCacheValid) {
-        if (!CaptureAllChannelsLocked(bank, _cachedChannels, err)) return false;
-        _channelCacheValid = true;
+    if (!CaptureAllChannelsLocked(bank, _cachedChannels, err)) {
+        _channelCacheValid = false;
+        return false;
     }
+    _channelCacheValid = true;
     const std::array<ChannelRegisterState, 6> pre = _cachedChannels;
     bool isCpu = IsCriticalAutonomousOnlyChannel(channelIndex);
     if (!WriteSmartGuardianCurveLocked(bank, channelIndex, startTempC, fullTempC, startPercent,
                                        isCpu ? 2 : 0, isCpu ? 4 : 3, err)) {
         RollbackChannelsLocked(bank, pre, { channelIndex });
+        _channelCacheValid = false;
         return false;
     }
     _lastChannelSyncTick = GetTickCount64();

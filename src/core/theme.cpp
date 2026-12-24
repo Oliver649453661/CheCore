@@ -82,7 +82,8 @@ Lights Lights::FromConfig(const AppConfig& config) {
     const auto multi = [](const std::string& mode) {
         if (mode == "Static") return false;
         return _stricmp(mode.c_str(), "ColorCycle") == 0 || _stricmp(mode.c_str(), "Wave") == 0 ||
-               _stricmp(mode.c_str(), "Rainbow") == 0 || _stricmp(mode.c_str(), "Cycle") == 0;
+               _stricmp(mode.c_str(), "Rainbow") == 0 || _stricmp(mode.c_str(), "Cycle") == 0 ||
+               _stricmp(mode.c_str(), "Spectrum") == 0;
     };
     Lights lights;
     if (config.mbBrightness > 0 && _stricmp(config.mbMode.c_str(), "Off") != 0) {

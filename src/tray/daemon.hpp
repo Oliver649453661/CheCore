@@ -56,6 +56,9 @@ private:
     std::optional<b87::Scene> _pendingLight;
     std::atomic<uint64_t> _lightGeneration{0};
     std::atomic<bool> _displayOn{true};
+    std::atomic<bool> _wakeLightDue{false};
+    std::atomic<bool> _livePumping{false};
+    int _activeMousePollSec = 45;
     HPOWERNOTIFY _displayNotify = nullptr;
     std::mutex _latestMouseLock;
     MouseSnapshot _pendingMouseSnap;

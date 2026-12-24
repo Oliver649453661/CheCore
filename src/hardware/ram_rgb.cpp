@@ -11,7 +11,7 @@ bool RamRgbController::IsVerifiedV2Signature(const std::string& name) {
 }
 
 bool RamRgbController::GuardAllowedEneWrite(const RamDimmDevice& d, uint16_t startReg, size_t len, std::string& err) {
-    if (d.addr7 < 0x70 || d.addr7 > 0x77 || !IsVerifiedV2Signature(d.chipName)) {
+    if (d.gsaBus != kTargetBus || d.addr7 < 0x70 || d.addr7 > 0x77 || !IsVerifiedV2Signature(d.chipName)) {
         err = "安全拦截：拒绝向未核验的 SMBus 设备写入";
         return false;
     }

@@ -75,6 +75,7 @@ void AppConfig::SetLightsEnabled(bool enabled, int restoreBrightness) {
 }
 
 void AppConfig::Normalize() {
+    theme = ToLowerAscii(TrimAscii(theme));
     if (theme != "auto" && theme != "light" && theme != "dark") theme = "auto";
     pollIntervalSeconds = ClampInt(pollIntervalSeconds, 2, 30);
     mousePollIntervalSeconds = ClampInt(mousePollIntervalSeconds, 15, 600);
@@ -177,7 +178,10 @@ AppConfig AppConfig::Load() {
                 for (size_t i = 0; i < v->arr.size() && i < 6; i++) {
                     const auto& o = v->arr[i];
                     if (o.type != JsonValue::Type::Object) continue;
-                    auto& ch = cfg.customChannels[i];
+                    int idx = (int)i;
+                    if (auto* fIdx = o.Find("Index")) idx = fIdx->AsInt((int)i);
+                    if (idx < 0 || idx >= 6) continue;
+                    auto& ch = cfg.customChannels[idx];
                     if (auto* f = o.Find("Name")) ch.name = f->AsString(ch.name);
                     if (auto* f = o.Find("OverrideEnabled")) ch.overrideEnabled = f->AsBool(ch.overrideEnabled);
                     if (auto* f = o.Find("CustomManual")) ch.customManual = f->AsBool(ch.customManual);
@@ -190,6 +194,7 @@ AppConfig AppConfig::Load() {
             cfg.Normalize();
             loaded = true;
         } else if (owned) {
+            cfg.loadFailed = true;
             // Preserve corrupt config instead of silent overwrite
             SYSTEMTIME st = {};
             GetLocalTime(&st);
@@ -198,15 +203,19 @@ AppConfig AppConfig::Load() {
                           st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
             std::wstring backup = path + L".corrupt." + ts;
             CopyFileW(path.c_str(), backup.c_str(), FALSE);
+        } else {
+            cfg.loadFailed = true;
         }
+    } else if (exists || !owned) {
+        cfg.loadFailed = true;
     }
 
-    if (owned) ReleaseMutex(mtx.Get());
     if (!loaded && !exists && owned) {
         cfg.Normalize();
         std::string ignored;
         cfg.Save(ignored);
     }
+    if (owned) ReleaseMutex(mtx.Get());
     return cfg;
 }
 
@@ -269,6 +278,7 @@ bool AppConfig::Save(std::string& err) {
         return false;
     }
     bool ok = WriteFileAtomicUtf8(GetConfigPath(), DumpJson(root, true), err);
+    if (ok) loadFailed = false;
     if (owned) ReleaseMutex(mtx.Get());
     return ok;
 }

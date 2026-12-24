@@ -269,8 +269,9 @@ void D2dPanelApp::Painter::KeyboardPage() {
                               : app._liveKbSpd;
 
     int selectedMode = -1;
+    const char* matchMode = (synced && _stricmp(activeMode.c_str(), "Flash") == 0) ? "Twinkle" : activeMode.c_str();
     for (int i = 0; i < 5; ++i) {
-        if (_stricmp(activeMode.c_str(), kKbModeIds[i]) == 0) {
+        if (_stricmp(matchMode, kKbModeIds[i]) == 0) {
             selectedMode = i;
             break;
         }
@@ -436,7 +437,7 @@ void D2dPanelApp::Painter::FanDrawer(float top) {
     const float right = x + kContentW;
     Box(x, top, kContentW, manual ? 100 : 170, 12, p.tile, p.border);
     const auto& cfg = app._config.customChannels[idx];
-    Text(Utf8ToWide(cfg.name), app._tfTitle, x + 13, top + 11, 140, 28, p.ink);
+    if (Row(top + 10, 30)) Text(Utf8ToWide(cfg.name), app._tfTitle, x + 13, top + 11, 140, 28, p.ink);
     const std::array modes{Option{L"智能曲线"},
                            Option{L"定速", !critical, critical ? L"CPU、CPU OPT 和水泵仅允许硬件温控" : L""}};
     Segments(CID_FAN_DRAWER_AUTO, right - 175, top + 10, 128, 30, modes, manual ? 1 : 0, app._tfSmall);

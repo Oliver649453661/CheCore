@@ -45,6 +45,7 @@ public:
         int deltaC;
     };
     static ProfilePreset GetRecommendedPreset(const std::string& profileLower, int channelIndex);
+    static bool BootIdsMatch(const std::string& a, const std::string& b);
 
 private:
     AcpiWmiBridge& _wmi;

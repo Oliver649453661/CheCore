@@ -2,12 +2,31 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 namespace checore {
 
 // ---- Shared Memory Snapshot IPC ----
 
 namespace {
+void CopyUtf8Bounded(char* dst, size_t cap, std::string_view src) {
+    if (!dst || cap == 0) return;
+    size_t n = std::min(src.size(), cap - 1);
+    if (n < src.size()) {
+        while (n > 0 && (static_cast<uint8_t>(src[n]) & 0xC0u) == 0x80u) --n;
+    }
+    if (n > 0) std::memcpy(dst, src.data(), n);
+    dst[n] = '\0';
+}
+
+void RecoverAbandonedSeq(SharedSnapshotShm* view) {
+    if (!view) return;
+    if (InterlockedCompareExchange(&view->seq, 0, 0) & 1) {
+        view->mouseConnected = view->kbConnected = view->fansConnected = view->ramAvailable = view->mbRgbConnected = 0;
+        MemoryBarrier();
+        InterlockedIncrement(&view->seq);
+    }
+}
 // Seqlock readers stay lock-free. A named mutex makes the daemon, both
 // panel workers and CLI helpers ONE writer even when their fields differ.
 // Never keep this guard across I/O or a hardware call.
@@ -69,6 +88,7 @@ bool SnapshotShmClient::OpenOrCreate(bool create, const wchar_t* name) {
             // different version that may belong to a running process.
             if (!_view->magic) {
                 _view->version = kShmVersion;
+                MemoryBarrier();
                 _view->magic = kShmMagic;
             }
             ready = _view->magic == kShmMagic && _view->version == kShmVersion;
@@ -76,6 +96,23 @@ bool SnapshotShmClient::OpenOrCreate(bool create, const wchar_t* name) {
     }
     if (!ready) Close();
     return ready;
+}
+
+bool SnapshotShmClient::OpenReadOnly(const wchar_t* name) {
+    Close();
+    _mapping.Reset(OpenFileMappingW(FILE_MAP_READ, FALSE, name));
+    if (!_mapping.Valid()) return false;
+    _view = static_cast<SharedSnapshotShm*>(
+        MapViewOfFile(_mapping.Get(), FILE_MAP_READ, 0, 0, sizeof(SharedSnapshotShm)));
+    if (!_view) {
+        Close();
+        return false;
+    }
+    if (_view->magic != kShmMagic || _view->version != kShmVersion) {
+        Close();
+        return false;
+    }
+    return true;
 }
 
 void SnapshotShmClient::Close() {
@@ -101,8 +138,10 @@ bool SnapshotShmClient::ReadCopy(SharedSnapshotShm& out) const {
             return out.magic == kShmMagic && out.version == kShmVersion;
     }
     // Don't return an unverified memcpy when a writer was preempted.
+    if (!_writer.Valid()) return false;
     const auto wait = WaitForSingleObject(_writer.Get(), 20);
     if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return false;
+    if (wait == WAIT_ABANDONED) RecoverAbandonedSeq(_view);
     std::memcpy(&out, _view, sizeof(out));
     ReleaseMutex(_writer.Get());
     return !(out.seq & 1) && out.magic == kShmMagic && out.version == kShmVersion;
@@ -177,8 +216,8 @@ void SnapshotShmClient::WriteMouse(const MouseSnapshot& m) {
     for (int i = 0; i < 5; i++) _view->mouseSlot1Dpis[i] = m.onboardSlot1Dpis[i];
     _view->mouseSlot1DefaultIdx = m.onboardSlot1DefaultIndex;
     _view->mouseSlot1RateHz = m.onboardSlot1ReportRateHz;
-    std::snprintf(_view->mouseName, sizeof(_view->mouseName), "%s", m.deviceName.c_str());
-    std::snprintf(_view->mouseProto, sizeof(_view->mouseProto), "%s", m.protocolVersion.c_str());
+    CopyUtf8Bounded(_view->mouseName, sizeof(_view->mouseName), m.deviceName);
+    CopyUtf8Bounded(_view->mouseProto, sizeof(_view->mouseProto), m.protocolVersion);
 }
 
 void SnapshotShmClient::WriteKeyboard(const KeyboardSnapshot& kb) {
@@ -205,9 +244,9 @@ void SnapshotShmClient::WriteKeyboard(const KeyboardSnapshot& kb) {
     _view->kbSleepMinutes = kb.sleepMinutes;
     _view->kbOsMode = kb.osMode;
     _view->kbDebounceLevel = kb.debounceLevel;
-    std::snprintf(_view->kbName, sizeof(_view->kbName), "%s", kb.deviceName.c_str());
-    std::snprintf(_view->kbColorHex, sizeof(_view->kbColorHex), "%s", kb.activeColorHex.c_str());
-    std::snprintf(_view->kbFwVer, sizeof(_view->kbFwVer), "%s", kb.identity.firmwareVersion.c_str());
+    CopyUtf8Bounded(_view->kbName, sizeof(_view->kbName), kb.deviceName);
+    CopyUtf8Bounded(_view->kbColorHex, sizeof(_view->kbColorHex), kb.activeColorHex);
+    CopyUtf8Bounded(_view->kbFwVer, sizeof(_view->kbFwVer), kb.identity.firmwareVersion);
 }
 
 void SnapshotShmClient::WriteMotherboard(const SystemSnapshot& s, bool fanManualOverride) {
@@ -235,20 +274,24 @@ void SnapshotShmClient::WriteMotherboard(const SystemSnapshot& s, bool fanManual
     _view->sysTempC = s.fans.systemTempC;
     _view->vrmTempC = s.fans.vrmTempC;
     _view->pchTempC = s.fans.pchTempC;
-    for (int i = 0; i < 6 && i < (int)s.fans.channels.size(); i++) {
-        const auto& c = s.fans.channels[i];
-        _view->fans[i].rpm = c.rpm;
-        _view->fans[i].effectivePercent = c.effectivePercent;
-        _view->fans[i].startTempC = c.startTempC;
-        _view->fans[i].fullTempC = c.fullTempC;
-        _view->fans[i].startPercent = c.startPercent;
-        _view->fans[i].isAuto = c.isAuto ? 1 : 0;
-        _view->fans[i].hasExtraVectors = c.hasExtraVectors ? 1 : 0;
-        _view->fans[i].manualAllowed = c.manualAllowed ? 1 : 0;
-        _view->fans[i].isPresent = c.isPresent ? 1 : 0;
+    for (int i = 0; i < 6; i++) {
+        if (i < (int)s.fans.channels.size()) {
+            const auto& c = s.fans.channels[i];
+            _view->fans[i].rpm = c.rpm;
+            _view->fans[i].effectivePercent = c.effectivePercent;
+            _view->fans[i].startTempC = c.startTempC;
+            _view->fans[i].fullTempC = c.fullTempC;
+            _view->fans[i].startPercent = c.startPercent;
+            _view->fans[i].isAuto = c.isAuto ? 1 : 0;
+            _view->fans[i].hasExtraVectors = c.hasExtraVectors ? 1 : 0;
+            _view->fans[i].manualAllowed = c.manualAllowed ? 1 : 0;
+            _view->fans[i].isPresent = c.isPresent ? 1 : 0;
+        } else {
+            _view->fans[i] = {};
+        }
     }
-    std::snprintf(_view->ramSummary, sizeof(_view->ramSummary), "%s", s.ramRgb.summary.c_str());
-    std::snprintf(_view->mbChipName, sizeof(_view->mbChipName), "%s", s.fans.chipName.c_str());
+    CopyUtf8Bounded(_view->ramSummary, sizeof(_view->ramSummary), s.ramRgb.summary);
+    CopyUtf8Bounded(_view->mbChipName, sizeof(_view->mbChipName), s.fans.chipName);
 }
 
 void SnapshotShmClient::DecodeMouse(const SharedSnapshotShm& c, MouseSnapshot& mouse) {

@@ -58,8 +58,8 @@ SystemSnapshot HardwareHub::ReadFullSnapshot(bool forceRescan) {
         return 0;
     };
 
-    HANDLE hMouse = CreateThread(nullptr, 64 * 1024, mouseProc, &task, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
-    HANDLE hKb = CreateThread(nullptr, 64 * 1024, kbProc, &task, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    HANDLE hMouse = CreateThread(nullptr, 256 * 1024, mouseProc, &task, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    HANDLE hKb = CreateThread(nullptr, 256 * 1024, kbProc, &task, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
     SystemSnapshot snap = ReadMotherboardSnapshot(forceRescan);
     if (hMouse) {
         WaitForSingleObject(hMouse, INFINITE);
@@ -88,10 +88,7 @@ bool HardwareHub::SetMouseReportRateHz(int hz, std::string& err) {
 
 bool HardwareHub::SetMouseOnboardMode(bool onboard, std::string& err) {
     if (!_mouse.SetOnboardMode(onboard, err)) return false;
-    if (onboard) {
-        std::string ignored;
-        _mouse.SetCurrentOnboardSlot(1, ignored);
-    }
+    if (onboard && !_mouse.SetCurrentOnboardSlot(1, err)) return false;
     return true;
 }
 
@@ -123,6 +120,11 @@ LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req, ByKey
     const bool wantMb = req.touchMb;
     const bool wantRam = req.touchRam && IsAdministrator();
     const bool wantKb = req.touchKb;
+    if (req.touchRam && !IsAdministrator()) {
+        res.ramAttempted = true;
+        res.ramOk = false;
+        res.ramError = "需要管理员权限控制内存灯";
+    }
 
     struct KbLightTask {
         ByKeyboardClient* ctrl;
@@ -138,7 +140,7 @@ LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req, ByKey
         auto* t = static_cast<KbLightTask*>(p);
         std::string err;
         t->ok = t->ctrl->ApplyLighting(*t->light, t->save, err, t->cancel);
-        if (t->ok || err != "键盘未连接") {
+        if (!t->cancel.Cancelled() && (t->ok || err != "键盘未连接")) {
             t->attempted = true;
             t->err = std::move(err);
         }
@@ -146,7 +148,7 @@ LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req, ByKey
     };
 
     HANDLE hKbThread = wantKb
-                           ? CreateThread(nullptr, 64 * 1024, kbProc, &kbTask, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)
+                           ? CreateThread(nullptr, 256 * 1024, kbProc, &kbTask, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)
                            : nullptr;
 
     uint8_t mbR = 255, mbG = 255, mbB = 255;
@@ -179,7 +181,7 @@ LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req, ByKey
         };
 
         HANDLE hMbThread = wantMb
-                               ? CreateThread(nullptr, 64 * 1024, mbProc, &mbTask, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)
+                               ? CreateThread(nullptr, 256 * 1024, mbProc, &mbTask, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)
                                : nullptr;
 
         res.ramAttempted = true;

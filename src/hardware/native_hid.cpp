@@ -65,7 +65,14 @@ UniqueHandle OpenOverlapped(const std::wstring& devicePath) {
     return UniqueHandle(h);
 }
 
-static std::vector<HidDeviceInfo> EnumerateInternal(uint16_t vid, bool overlappedOpen, uint16_t pidFilter = 0) {
+static UniqueHandle OpenMetadata(const std::wstring& devicePath) {
+    HANDLE h = CreateFileW(devicePath.c_str(), 0,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return UniqueHandle{};
+    return UniqueHandle(h);
+}
+
+static std::vector<HidDeviceInfo> EnumerateInternal(uint16_t vid, int openMode, uint16_t pidFilter = 0) {
     std::vector<HidDeviceInfo> results;
     GUID hidGuid = {};
     HidD_GetHidGuid(&hidGuid);
@@ -102,7 +109,9 @@ static std::vector<HidDeviceInfo> EnumerateInternal(uint16_t vid, bool overlappe
         if (pidFilter && !ContainsAsciiI(detail->DevicePath, pidToken, (size_t)pidTokLen)) continue;
 
         std::wstring path(detail->DevicePath);
-        UniqueHandle h = overlappedOpen ? OpenOverlapped(path) : OpenSync(path);
+        UniqueHandle h = openMode == 2 ? OpenMetadata(path)
+                       : openMode == 1 ? OpenOverlapped(path)
+                                       : OpenSync(path);
         if (!h.Valid()) continue;
 
         HIDD_ATTRIBUTES attrs = {};
@@ -135,15 +144,19 @@ static std::vector<HidDeviceInfo> EnumerateInternal(uint16_t vid, bool overlappe
 }
 
 std::vector<HidDeviceInfo> EnumerateByVid(uint16_t vid, uint16_t pidFilter) {
-    return EnumerateInternal(vid, false, pidFilter);
+    return EnumerateInternal(vid, 0, pidFilter);
+}
+
+std::vector<HidDeviceInfo> EnumerateByVidMetadata(uint16_t vid, uint16_t pidFilter) {
+    return EnumerateInternal(vid, 2, pidFilter);
 }
 
 std::vector<HidDeviceInfo> EnumerateByVidOverlapped(uint16_t vid, uint16_t pidFilter) {
-    return EnumerateInternal(vid, true, pidFilter);
+    return EnumerateInternal(vid, 1, pidFilter);
 }
 
 std::vector<HidDeviceInfo> EnumerateLogitechHidppLongDevices() {
-    auto all = EnumerateInternal(kLogitechVid, true);
+    auto all = EnumerateInternal(kLogitechVid, 1);
     std::vector<HidDeviceInfo> out;
     for (auto& d : all) {
         if (d.usagePage == 0xFF00 && d.inputReportLength == 20 && d.outputReportLength == 20)
@@ -186,7 +199,8 @@ bool WriteReport(HANDLE h, const uint8_t* report, size_t len, DWORD timeoutMs) {
     return written == (DWORD)len;
 }
 
-bool ReadReport(HANDLE h, uint8_t* buf, size_t len, DWORD timeoutMs) {
+bool ReadReport(HANDLE h, uint8_t* buf, size_t len, DWORD timeoutMs, DWORD* outBytesRead) {
+    if (outBytesRead) *outBytesRead = 0;
     if (!h || h == INVALID_HANDLE_VALUE || !buf || len == 0) return false;
     HANDLE ev = GetThreadOverlappedEvent();
     if (!ev) return false;
@@ -202,6 +216,7 @@ bool ReadReport(HANDLE h, uint8_t* buf, size_t len, DWORD timeoutMs) {
         }
         if (!GetOverlappedResult(h, &ov, &rd, FALSE)) return false;
     }
+    if (outBytesRead) *outBytesRead = rd;
     return rd > 0;
 }
 

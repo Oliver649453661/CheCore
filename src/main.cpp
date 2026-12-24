@@ -5,9 +5,12 @@
 #include "core/util.hpp"
 #include <windows.h>
 #include <shellapi.h>
+#include <cerrno>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -65,16 +68,52 @@ void PrintStderrUtf8(const std::string& text) {
     WriteFile(hErr, text.data(), (DWORD)text.size(), &written, nullptr);
 }
 
+bool TryParseIntStrict(const std::wstring& s, int& out) {
+    if (s.empty()) return false;
+    size_t i = (s[0] == L'+' || s[0] == L'-') ? 1 : 0;
+    if (i >= s.size()) return false;
+    for (; i < s.size(); ++i) {
+        if (s[i] < L'0' || s[i] > L'9') return false;
+    }
+    wchar_t* end = nullptr;
+    long v = std::wcstol(s.c_str(), &end, 10);
+    if (!end || *end != L'\0' || v < INT_MIN || v > INT_MAX) return false;
+    out = (int)v;
+    return true;
+}
+
+bool IsVerifiedDaemonWindow(HWND hw, uint32_t expectedPid) {
+    if (!hw || !IsWindow(hw)) return false;
+    DWORD pid = 0;
+    if (expectedPid && (!GetWindowThreadProcessId(hw, &pid) || pid != expectedPid)) return false;
+    wchar_t cls[32]{};
+    return GetClassNameW(hw, cls, 32) > 0 && std::wcscmp(cls, L"CheCore_Daemon_Wnd") == 0;
+}
+
+bool IsVerifiedPanelWindow(HWND hw) {
+    if (!hw || !IsWindow(hw)) return false;
+    wchar_t cls[32]{};
+    return GetClassNameW(hw, cls, 32) > 0 && std::wcscmp(cls, L"CheCore_D2D_Panel") == 0;
+}
+
 // Only notify after the atomic save. No pointers or untrusted setting values
 // travel in the message, and a panel need not keep watching the config file.
 void NotifyLightingChanged() {
     SnapshotShmClient shm;
     SharedSnapshotShm cur{};
-    if (!shm.OpenOrCreate(false) || !shm.ReadCopy(cur)) return;
+    if (!shm.OpenReadOnly() || !shm.ReadCopy(cur)) return;
     HWND daemon = reinterpret_cast<HWND>(uintptr_t(cur.daemonHwnd));
     HWND panel = reinterpret_cast<HWND>(uintptr_t(cur.panelHwnd));
-    if (daemon && IsWindow(daemon)) PostMessageW(daemon, WM_APP_SYNC_FROM_PANEL, 0, 0);
-    if (panel && IsWindow(panel)) PostMessageW(panel, WM_APP_RELOAD_LIGHTING, 0, 0);
+    if (IsVerifiedDaemonWindow(daemon, cur.daemonPid)) PostMessageW(daemon, WM_APP_SYNC_FROM_PANEL, 0, 0);
+    if (IsVerifiedPanelWindow(panel)) PostMessageW(panel, WM_APP_RELOAD_LIGHTING, 0, 0);
+}
+
+void SyncDaemonTelemetry(SnapshotShmClient& shm, bool configChanged = false) {
+    SharedSnapshotShm cur{};
+    if (!shm.ReadCopy(cur)) return;
+    HWND dh = reinterpret_cast<HWND>((uintptr_t)cur.daemonHwnd);
+    if (IsVerifiedDaemonWindow(dh, cur.daemonPid))
+        PostMessageW(dh, WM_APP_SYNC_FROM_PANEL, configChanged ? 0 : 1, 0);
 }
 
 int RunCli(const std::vector<std::wstring>& args) {
@@ -232,21 +271,19 @@ int RunCli(const std::vector<std::wstring>& args) {
         SnapshotShmClient shm;
         shm.OpenOrCreate(false);
         SystemSnapshot mb = hub.ReadMotherboardSnapshot(true);
-        hub.ApplyLighting(LightingRequest::FromConfig(cfg, false));
-        KeyboardSnapshot appliedKb;
-        if (hub.GetLastKeyboardSnapshot(appliedKb)) shm.WriteKeyboard(appliedKb);
-        if (mb.isAdmin && ToLowerAscii(cfg.fanProfile) != "bios") {
-            std::string ignored;
-            hub.ApplyFanProfile(cfg.fanProfile, cfg.customChannels, ignored);
+        if (!cfg.loadFailed) {
+            hub.ApplyLighting(LightingRequest::FromConfig(cfg, false));
+            KeyboardSnapshot appliedKb;
+            if (hub.GetLastKeyboardSnapshot(appliedKb)) shm.WriteKeyboard(appliedKb);
+            if (mb.isAdmin && ToLowerAscii(cfg.fanProfile) != "bios") {
+                std::string ignored;
+                hub.ApplyFanProfile(cfg.fanProfile, cfg.customChannels, ignored);
+            }
+            mb = hub.ReadMotherboardSnapshot(false);
         }
-        mb = hub.ReadMotherboardSnapshot(false);
         shm.WriteMotherboard(mb, false);
-        SharedSnapshotShm cur = {};
-        if (shm.ReadCopy(cur)) {
-            HWND dh = reinterpret_cast<HWND>((uintptr_t)cur.daemonHwnd);
-            if (dh && IsWindow(dh)) PostMessageW(dh, WM_APP_SYNC_FROM_PANEL, 0, 0);
-        }
-        return 0;
+        SyncDaemonTelemetry(shm, false);
+        return cfg.loadFailed ? 1 : 0;
     }
 
     if (cmd == "--refresh-mb") {
@@ -255,11 +292,7 @@ int RunCli(const std::vector<std::wstring>& args) {
         shm.OpenOrCreate(false);
         SystemSnapshot mb = hub.ReadMotherboardSnapshot(true);
         shm.WriteMotherboard(mb, false);
-        SharedSnapshotShm cur = {};
-        if (shm.ReadCopy(cur)) {
-            HWND dh = reinterpret_cast<HWND>((uintptr_t)cur.daemonHwnd);
-            if (dh && IsWindow(dh)) PostMessageW(dh, WM_APP_SYNC_FROM_PANEL, 0, 0);
-        }
+        SyncDaemonTelemetry(shm, false);
         return 0;
     }
 
@@ -282,34 +315,57 @@ int RunCli(const std::vector<std::wstring>& args) {
         std::wstring outPath = FindFlagValue(args, L"--out");
         if (!outPath.empty()) {
             std::string err;
-            WriteFileAtomicUtf8(outPath, json, err);
-            return err.empty() ? 0 : 1;
+            if (!WriteFileAtomicUtf8(outPath, json, err)) {
+                PrintStderrUtf8("ERR: " + err + "\r\n");
+                return 1;
+            }
+            return 0;
         }
         PrintStdoutUtf8(json);
         return 0;
     }
 
     if (cmd == "--set-dpi" && args.size() >= 2) {
-        int dpi = _wtoi(args[1].c_str());
-        if (dpi < 100 || dpi > 25600) {
+        int dpi = 0;
+        if (!TryParseIntStrict(args[1], dpi) || dpi < 100 || dpi > 25600) {
             PrintStderrUtf8("ERR: 无效 DPI，范围 100–25600\r\n");
             return 2;
         }
         dpi = ((dpi + 25) / 50) * 50;
         std::string err;
         bool ok = hub.SetMouseDpi(dpi, err);
+        if (ok) {
+            SnapshotShmClient shm;
+            if (shm.OpenOrCreate(false)) {
+                shm.WriteMouseSetting(dpi, 0);
+                SyncDaemonTelemetry(shm, false);
+            }
+        }
         PrintStdoutUtf8(ok ? ("OK: DPI=" + std::to_string(dpi) + "\r\n") : ("ERR: " + err + "\r\n"));
         return ok ? 0 : 1;
     }
 
     if (cmd == "--set-rate" && args.size() >= 2) {
-        int hz = _wtoi(args[1].c_str());
-        if (hz != 125 && hz != 250 && hz != 500 && hz != 1000) {
+        int hz = 0;
+        if (!TryParseIntStrict(args[1], hz) || (hz != 125 && hz != 250 && hz != 500 && hz != 1000)) {
             PrintStderrUtf8("ERR: 无效回报率，有效值 125 | 250 | 500 | 1000\r\n");
             return 2;
         }
         std::string err;
         bool ok = hub.SetMouseReportRateHz(hz, err);
+        if (ok) {
+            AppConfig cfg = AppConfig::Load();
+            if (!cfg.loadFailed) {
+                cfg.preferredReportRateHz = hz;
+                std::string ignored;
+                cfg.Save(ignored);
+            }
+            SnapshotShmClient shm;
+            if (shm.OpenOrCreate(false)) {
+                shm.WriteMouseSetting(0, hz);
+                SyncDaemonTelemetry(shm, !cfg.loadFailed);
+            }
+        }
         PrintStdoutUtf8(ok ? ("OK: Rate=" + std::to_string(hz) + "Hz\r\n") : ("ERR: " + err + "\r\n"));
         return ok ? 0 : 1;
     }
@@ -322,8 +378,11 @@ int RunCli(const std::vector<std::wstring>& args) {
         std::wstring outPath = FindFlagValue(args, L"--out");
         if (!outPath.empty()) {
             std::string err;
-            WriteFileAtomicUtf8(outPath, json, err);
-            return err.empty() ? 0 : 1;
+            if (!WriteFileAtomicUtf8(outPath, json, err)) {
+                PrintStderrUtf8("ERR: " + err + "\r\n");
+                return 1;
+            }
+            return 0;
         }
         PrintStdoutUtf8(json);
         return 0;
@@ -331,10 +390,23 @@ int RunCli(const std::vector<std::wstring>& args) {
 
     if (cmd == "--lights-off" || cmd == "--lights-on") {
         AppConfig cfg = AppConfig::Load();
+        if (cfg.loadFailed) {
+            PrintStderrUtf8("ERR: 无法安全读取现有 config.json，已中止覆盖\r\n");
+            return 1;
+        }
         cfg.SetLightsEnabled(cmd == "--lights-on");
-        std::string ignored;
-        if (cfg.Save(ignored)) NotifyLightingChanged();
+        std::string saveErr;
+        if (!cfg.Save(saveErr)) {
+            PrintStderrUtf8("ERR: " + saveErr + "\r\n");
+            return 1;
+        }
         LightingApplyResult res = hub.ApplyLighting(LightingRequest::FromConfig(cfg, false));
+        KeyboardSnapshot appliedKb;
+        if (hub.GetLastKeyboardSnapshot(appliedKb)) {
+            SnapshotShmClient shm;
+            if (shm.OpenOrCreate(false)) shm.WriteKeyboard(appliedKb);
+        }
+        NotifyLightingChanged();
         std::string lbl = cfg.lightsEnabled ? "Lights on" : "Lights off";
         PrintStdoutUtf8((res.AllSucceeded() ? "OK: " : "ERR: ") + res.BuildStatusSummary(lbl) + "\r\n");
         return res.AllSucceeded() ? 0 : 1;
@@ -346,45 +418,101 @@ int RunCli(const std::vector<std::wstring>& args) {
             PrintStderrUtf8("ERR: expected #RRGGBB\r\n");
             return 2;
         }
+        int briVal = -1, spdVal = -1;
+        if (args.size() >= 4 && !args[3].starts_with(L"--")) {
+            if (!TryParseIntStrict(args[3], briVal) || briVal < 0 || briVal > 100) {
+                PrintStderrUtf8("ERR: 亮度范围 0–100\r\n");
+                return 2;
+            }
+        }
+        if (args.size() >= 5 && !args[4].starts_with(L"--")) {
+            if (!TryParseIntStrict(args[4], spdVal) || spdVal < 1 || spdVal > 6) {
+                PrintStderrUtf8("ERR: 速度范围 1–6\r\n");
+                return 2;
+            }
+        }
         AppConfig cfg = AppConfig::Load();
+        if (cfg.loadFailed) {
+            PrintStderrUtf8("ERR: 无法安全读取现有 config.json，已中止覆盖\r\n");
+            return 1;
+        }
         std::string mode = WideToUtf8(args[1]);
         cfg.lightsEnabled = (ToLowerAscii(mode) != "off");
         cfg.mbMode = mode;
         cfg.mbColorHex = color;
-        if (args.size() >= 4 && args[3][0] != L'-') cfg.mbBrightness = _wtoi(args[3].c_str());
-        if (args.size() >= 5 && args[4][0] != L'-') cfg.mbSpeed = _wtoi(args[4].c_str());
+        if (briVal >= 0) cfg.mbBrightness = briVal;
+        if (spdVal >= 1) cfg.mbSpeed = spdVal;
         bool saveFlash = HasFlag(args, L"--save");
-        std::string ignored;
-        if (cfg.Save(ignored)) NotifyLightingChanged();
+        std::string saveErr;
+        if (!cfg.Save(saveErr)) {
+            PrintStderrUtf8("ERR: " + saveErr + "\r\n");
+            return 1;
+        }
         LightingApplyResult res = hub.ApplyLighting(
             LightingRequest::FromConfig(cfg, saveFlash, true, true, cfg.syncKbWithMotherboard || !cfg.lightsEnabled));
+        KeyboardSnapshot appliedKb;
+        if (hub.GetLastKeyboardSnapshot(appliedKb)) {
+            SnapshotShmClient shm;
+            if (shm.OpenOrCreate(false)) shm.WriteKeyboard(appliedKb);
+        }
+        NotifyLightingChanged();
         PrintStdoutUtf8((res.AllSucceeded() ? "OK: " : "ERR: ") + res.BuildStatusSummary("RGB applied") + "\r\n");
         return res.AllSucceeded() ? 0 : 1;
     }
 
     if (cmd == "--kb-rgb" && args.size() >= 2) {
-        AppConfig cfg = AppConfig::Load();
         std::string mode = WideToUtf8(args[1]);
         const bool turnOff = (ToLowerAscii(mode) == "off");
-        if (!turnOff && args.size() >= 3 && args[2][0] != L'-') {
-            const auto color = AppConfig::NormalizeHex(WideToUtf8(args[2]), "");
+        std::string color;
+        if (!turnOff && args.size() >= 3 && !args[2].starts_with(L"--")) {
+            color = AppConfig::NormalizeHex(WideToUtf8(args[2]), "");
             if (color.empty()) {
                 PrintStderrUtf8("ERR: expected #RRGGBB\r\n");
                 return 2;
             }
-            cfg.kbColorHex = color;
         }
+        int briVal = -1, spdVal = -1;
+        if (!turnOff && args.size() >= 4 && !args[3].starts_with(L"--")) {
+            if (!TryParseIntStrict(args[3], briVal) || briVal < 0 || briVal > 100) {
+                PrintStderrUtf8("ERR: 键盘亮度范围 0–100\r\n");
+                return 2;
+            }
+        }
+        if (!turnOff && args.size() >= 5 && !args[4].starts_with(L"--")) {
+            if (!TryParseIntStrict(args[4], spdVal) || spdVal < 1 || spdVal > 5) {
+                PrintStderrUtf8("ERR: 键盘速度范围 1–5\r\n");
+                return 2;
+            }
+        }
+        AppConfig cfg = AppConfig::Load();
+        if (cfg.loadFailed) {
+            PrintStderrUtf8("ERR: 无法安全读取现有 config.json，已中止覆盖\r\n");
+            return 1;
+        }
+        if (!color.empty()) cfg.kbColorHex = color;
         cfg.syncKbWithMotherboard = false;
         cfg.kbEnabled = !turnOff;
         if (!turnOff) {
             cfg.lightsEnabled = true;
             cfg.kbMode = mode;
-            if (args.size() >= 4 && args[3][0] != L'-') cfg.kbBrightness = _wtoi(args[3].c_str());
-            if (args.size() >= 5 && args[4][0] != L'-') cfg.kbSpeed = _wtoi(args[4].c_str());
+            if (briVal >= 0)
+                cfg.kbBrightness = briVal;
+            else if (cfg.kbBrightness == 0)
+                cfg.kbBrightness = 100;
+            if (spdVal >= 1) cfg.kbSpeed = spdVal;
         }
-        std::string ignored;
-        if (cfg.Save(ignored)) NotifyLightingChanged();
+        std::string saveErr;
+        if (!cfg.Save(saveErr)) {
+            PrintStderrUtf8("ERR: " + saveErr + "\r\n");
+            return 1;
+        }
         LightingApplyResult res = hub.ApplyLighting(LightingRequest::FromConfig(cfg, false, false, false, true));
+        KeyboardSnapshot appliedKb;
+        if (hub.GetLastKeyboardSnapshot(appliedKb)) {
+            SnapshotShmClient shm;
+            if (shm.OpenOrCreate(false)) shm.WriteKeyboard(appliedKb);
+        }
+        NotifyLightingChanged();
         PrintStdoutUtf8((res.kbOk ? "OK: " : "ERR: ") + res.BuildStatusSummary("Keyboard RGB applied") + "\r\n");
         return res.kbOk ? 0 : 1;
     }
@@ -400,18 +528,16 @@ int RunCli(const std::vector<std::wstring>& args) {
         std::string err;
         bool ok = hub.ApplyFanProfile(canonical, cfg.customChannels, err);
         if (ok) {
-            cfg.fanProfile = canonical;
-            std::string ignored;
-            cfg.Save(ignored);
+            if (!cfg.loadFailed) {
+                cfg.fanProfile = canonical;
+                std::string ignored;
+                cfg.Save(ignored);
+            }
             SnapshotShmClient shm;
             if (shm.OpenOrCreate(false)) {
                 SystemSnapshot mb = hub.ReadMotherboardSnapshot(false);
                 shm.WriteMotherboard(mb, false);
-                SharedSnapshotShm cur = {};
-                if (shm.ReadCopy(cur)) {
-                    HWND dh = reinterpret_cast<HWND>((uintptr_t)cur.daemonHwnd);
-                    if (dh && IsWindow(dh)) PostMessageW(dh, WM_APP_SYNC_FROM_PANEL, 0, 0);
-                }
+                SyncDaemonTelemetry(shm, !cfg.loadFailed);
             }
             PrintStdoutUtf8("OK: Fan profile " + canonical + "\r\n");
             return 0;
@@ -426,9 +552,9 @@ int RunCli(const std::vector<std::wstring>& args) {
         "  --set-dpi <100..25600>                      Set Logitech mouse DPI\r\n"
         "  --set-rate <125|250|500|1000>               Set Logitech mouse polling rate (Hz)\r\n"
         "  --lights-off | --lights-on                  Master toggle motherboard, RAM & keyboard lights\r\n"
-        "  --rgb <mode> <#RRGGBB> [bri] [spd] [--save] Set RGB effect\r\n"
-        "  --kb-rgb <mode|Off> [#RRGGBB] [bri] [spd]   Set ilovbee B87 keyboard RGB independently\r\n"
-        "  --fan-profile <Bios|Silent|Standard|Turbo|Full>\r\n"
+        "  --rgb <mode> <#RRGGBB> [bri] [spd] [--save] Set RGB effect (bri 0..100, spd 1..6)\r\n"
+        "  --kb-rgb <mode|Off> [#RRGGBB] [bri] [spd]   Set ilovbee B87 keyboard RGB independently (spd 1..5)\r\n"
+        "  --fan-profile <Bios|Silent|Standard|Turbo|Full|Custom>\r\n"
         "  --diag-ram [#RRGGBB] [--out file.json]      Diagnose ENE 6K5830 DDR5 RAM RGB\r\n"
         "  --render-preview <png> <light|dark> [--page mouse|keyboard|cooling|lighting] [--color #RRGGBB|off] [--expanded] [--offline] [--dpi "
         "N]\r\n"
@@ -461,15 +587,31 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         } else if (first == "--elevated" || first == "--no-elevate") {
             skipElevate = true;
             std::wstring wp = FindFlagValue(args, L"--wait-pid");
-            if (!wp.empty()) waitPid = (DWORD)_wtoi(wp.c_str());
+            if (!wp.empty()) {
+                bool digitsOnly = true;
+                for (wchar_t ch : wp) {
+                    if (ch < L'0' || ch > L'9') {
+                        digitsOnly = false;
+                        break;
+                    }
+                }
+                if (digitsOnly) {
+                    errno = 0;
+                    wchar_t* end = nullptr;
+                    unsigned long long ull = std::wcstoull(wp.c_str(), &end, 10);
+                    if (errno == 0 && end && *end == L'\0' && ull > 0 && ull <= MAXDWORD) {
+                        waitPid = static_cast<DWORD>(ull);
+                    }
+                }
+            }
         } else {
             return RunCli(args);
         }
     }
 
     if (waitPid > 0) {
-        WaitForParentExit(waitPid, 4000);
-    } else if (SignalExistingInstance()) {
+        WaitForParentExit(waitPid, 6000);
+    } else if (!isStartup && SignalExistingInstance()) {
         // Check existing instance BEFORE triggering UAC
         return 0;
     }
@@ -485,8 +627,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     UniqueHandle singleMtx(CreateMutexW(nullptr, TRUE, kSingleInstanceMutex));
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        SignalExistingInstance();
+    const DWORD mtxErr = GetLastError();
+    if (!singleMtx.Valid()) {
+        if (!isStartup) SignalExistingInstance();
+        return mtxErr == ERROR_ACCESS_DENIED ? 0 : 1;
+    }
+    if (mtxErr == ERROR_ALREADY_EXISTS) {
+        if (!isStartup) SignalExistingInstance();
         return 0;
     }
 

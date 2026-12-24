@@ -59,7 +59,28 @@ if ($sources.Count -eq 0) { throw "No C++ source files found in $srcDir" }
 
 # Parallel GCC LTO writes unquoted temp paths into a generated Makefile.
 # A serial LTO link keeps the same optimization level in paths with spaces.
-$lto = if ($objDir -match '\s' -or !(Get-Command make.exe -ErrorAction SilentlyContinue)) { '-flto=1' } else { '-flto=auto' }
+$tcRoot = Split-Path (Split-Path $toolchainBin -Parent) -Parent
+$makeExe = @(
+  (Join-Path $toolchainBin 'make.exe'),
+  (Join-Path $tcRoot 'usr\bin\make.exe')
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (!$makeExe) {
+  $makeCmd = Get-Command make.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($makeCmd) { $makeExe = $makeCmd.Source }
+}
+$useMingwMake = $false
+if (!$makeExe) {
+  $makeExe = @(
+    (Join-Path $toolchainBin 'mingw32-make.exe'),
+    (Join-Path $tcRoot 'usr\bin\mingw32-make.exe')
+  ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if (!$makeExe) {
+    $mingwCmd = Get-Command mingw32-make.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($mingwCmd) { $makeExe = $mingwCmd.Source }
+  }
+  if ($makeExe) { $useMingwMake = $true }
+}
+$lto = if ($objDir -match '\s' -or !$makeExe) { '-flto=1' } else { '-flto=auto' }
 $cxxFlags = @(
   '-std=c++20',
   '-O2',
@@ -82,7 +103,7 @@ $ldFlags = @(
   '-municode',
   '-mwindows',
   '-static',
-  '-Wl,--gc-sections,--no-insert-timestamp',
+  '-Wl,--gc-sections,--no-insert-timestamp,--nxcompat,--dynamicbase,--high-entropy-va',
   '-s'
 )
 
@@ -99,20 +120,37 @@ $sysLibs = @(
 
 # Avoid changing the caller's PATH and TEMP after a build. The lock also
 # prevents two builds from reusing a half-written object or resource.
-$oldPath, $oldTemp, $oldTmp = $env:PATH, $env:TEMP, $env:TMP
+$oldPath, $oldTemp, $oldTmp, $oldMake = $env:PATH, $env:TEMP, $env:TMP, $env:MAKE
 $lock = [IO.File]::Open((Join-Path $objDir 'build.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 try {
-  $env:PATH = "$toolchainBin;$oldPath"
+  $makeDir = if ($makeExe) { Split-Path -Parent $makeExe } else { $null }
+  $env:PATH = if ($makeDir -and ($makeDir -ine $toolchainBin)) { "$toolchainBin;$makeDir;$oldPath" } else { "$toolchainBin;$oldPath" }
+  if ($useMingwMake -and !$oldMake) { $env:MAKE = 'mingw32-make' }
   $env:TEMP = $env:TMP = $objDir
   $resObj = Join-Path $objDir 'resource.o'
-  # windres passes -I through a second preprocessor command which drops
-  # quotes around directories containing spaces. Keep that invocation relative.
-  Push-Location -LiteralPath $srcDir
-  try {
-    & $resourceCompiler -I . 'resource.rc' -O coff -o '..\.build_obj\resource.o'
-    if ($LASTEXITCODE -ne 0) { throw "windres.exe failed ($LASTEXITCODE)" }
-  } finally {
-    Pop-Location
+  $resStamp = "$resObj.key"
+  $resKey = @(
+    $resourceCompiler,
+    (Get-FileHash -LiteralPath (Join-Path $srcDir 'resource.rc')).Hash,
+    (Get-FileHash -LiteralPath (Join-Path $srcDir 'CheCore.manifest')).Hash,
+    (Get-FileHash -LiteralPath $iconPath).Hash
+  ) -join '|'
+  if ($Rebuild -or !(Test-Path -LiteralPath $resObj) -or !(Test-Path -LiteralPath $resStamp) -or
+      [IO.File]::ReadAllText($resStamp) -ne $resKey) {
+    # windres passes -I through a second preprocessor command which drops
+    # quotes around directories containing spaces. Keep that invocation relative.
+    Push-Location -LiteralPath $srcDir
+    try {
+      & $resourceCompiler -I . 'resource.rc' -O coff -o '..\.build_obj\resource.o.tmp'
+      if ($LASTEXITCODE -ne 0) {
+        Remove-Item -LiteralPath '..\.build_obj\resource.o.tmp' -Force -ErrorAction SilentlyContinue
+        throw "windres.exe failed ($LASTEXITCODE)"
+      }
+      Move-Item -LiteralPath '..\.build_obj\resource.o.tmp' -Destination '..\.build_obj\resource.o' -Force
+      [IO.File]::WriteAllText($resStamp, $resKey)
+    } finally {
+      Pop-Location
+    }
   }
 
   # Hash the small set of project headers and each translation unit independently.
@@ -160,7 +198,10 @@ try {
         if ($job.P.ExitCode -eq 0) {
           Move-Item -LiteralPath "$($job.Unit.Object).tmp" -Destination $job.Unit.Object -Force
           [IO.File]::WriteAllText($job.Unit.Stamp, $job.Unit.Key)
-        } else { $failed = $true }
+        } else {
+          Remove-Item -LiteralPath "$($job.Unit.Object).tmp" -Force -ErrorAction SilentlyContinue
+          $failed = $true
+        }
         $job.P.Dispose()
       }
     }
@@ -182,6 +223,6 @@ try {
   $fi = Get-Item -LiteralPath $outExe
   Write-Host ("Build succeeded: {0} ({1:N1} KiB)" -f $fi.FullName, ($fi.Length / 1KB)) -ForegroundColor Green
 } finally {
-  $env:PATH, $env:TEMP, $env:TMP = $oldPath, $oldTemp, $oldTmp
+  $env:PATH, $env:TEMP, $env:TMP, $env:MAKE = $oldPath, $oldTemp, $oldTmp, $oldMake
   $lock.Dispose()
 }

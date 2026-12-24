@@ -182,7 +182,10 @@ void D2dPanelApp::Painter::Input(ControlId id, float l, float t, float w) {
             Dot(l + w - 10, t + 15, 4.35f, Alpha(p.secondary, 120), .75f);
     } else {
         if (focused) {
-            Text(Utf8ToWide(app._dpiEditText), app._tfMonoMd, l, t, w, 30, p.ink, Center);
+            wchar_t label[16];
+            const size_t count = std::min(app._dpiEditText.size(), std::size(label));
+            std::copy_n(app._dpiEditText.data(), count, label);
+            Text({label, count}, app._tfMonoMd, l, t, w, 30, p.ink, Center);
         } else {
             wchar_t num[16];
             Text(FormatInt(num, app._pendingDpi), app._tfMonoMd, l, t, w, 30, p.ink, Center);
@@ -201,6 +204,7 @@ void D2dPanelApp::Painter::Swatches(ControlId first, float l, float top, float w
     if (!record && !Visible(l - 2, top - 1, w + 4, 32)) return;
     constexpr Color colors[] = {0xFFDCEEFF, 0xFFFFFFFF, 0xFF38BDF8, 0xFF2563EB,
                                 0xFF22C55E, 0xFFF59E0B, 0xFFEF4444, 0xFFA855F7};
+    static_assert(std::size(colors) == std::size(kSwatchHexes));
     for (int i = 0; i < 8; ++i) {
         float cx = l + 13 + (w - 26) * i / 7;
         auto id = ControlId(first + i);

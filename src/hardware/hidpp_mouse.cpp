@@ -10,11 +10,13 @@ namespace {
 struct ScopedMouseBusLock {
     HANDLE mtx = nullptr;
     bool owned = false;
+    bool abandoned = false;
     explicit ScopedMouseBusLock(DWORD timeoutMs = 2000) {
         mtx = CreateMutexW(nullptr, FALSE, L"Local\\CheCore_Mouse_Hid_Mutex");
         if (mtx) {
             DWORD wr = WaitForSingleObject(mtx, timeoutMs);
             owned = (wr == WAIT_OBJECT_0 || wr == WAIT_ABANDONED);
+            abandoned = (wr == WAIT_ABANDONED);
         }
     }
     ~ScopedMouseBusLock() {
@@ -42,7 +44,8 @@ uint16_t HidppClient::Crc16Ccitt(const uint8_t* data, size_t len) {
 
 void HidppClient::InvalidateConnectionLocked() {
     _cachedHandle.Reset();
-    _batchDisabled = false;
+    _batchVerified = false;
+    _batchFailures = 0;
     _cachedPath.clear();
     _cachedPid = 0;
     _cachedDevIdx = 0;
@@ -56,10 +59,14 @@ void HidppClient::InvalidateConnectionLocked() {
     _hasOnboardDescCache = false;
     _hasSlot1Cache = false;
     _hasOnboardModeCache = false;
+    _hasActiveSlotCache = false;
+    _cachedActiveSlot = 0;
 }
 
 bool HidppClient::CommandLocked(HANDLE h, uint8_t devIdx, uint8_t featIdx, uint8_t fnId,
-                                const uint8_t* args, size_t argLen, uint8_t resp[20], DWORD timeoutMs) {
+                                const uint8_t* args, size_t argLen, uint8_t resp[20], DWORD timeoutMs,
+                                bool* outTimedOut) {
+    if (outTimedOut) *outTimedOut = false;
     uint8_t req[20] = {};
     req[0] = REPORT_LONG;
     req[1] = devIdx;
@@ -76,12 +83,24 @@ bool HidppClient::CommandLocked(HANDLE h, uint8_t devIdx, uint8_t featIdx, uint8
     ULONGLONG deadline = GetTickCount64() + timeoutMs;
     while (true) {
         ULONGLONG now = GetTickCount64();
-        if (now >= deadline) break;
+        if (now >= deadline) {
+            if (outTimedOut) *outTimedOut = true;
+            break;
+        }
         DWORD rem = (DWORD)(deadline - now);
         uint8_t buf[20] = {};
-        if (!hid::ReadReport(h, buf, 20, rem)) return false;
-
-        if (buf[0] != REPORT_LONG && buf[0] != 0x10) continue;
+        DWORD rd = 0;
+        if (!hid::ReadReport(h, buf, 20, rem, &rd)) {
+            if (outTimedOut) *outTimedOut = true;
+            return false;
+        }
+        if (buf[0] == REPORT_LONG) {
+            if (rd != 20) continue;
+        } else if (buf[0] == 0x10) {
+            if (rd < 7) continue;
+        } else {
+            continue;
+        }
         if (buf[1] != devIdx) continue;
         if (buf[2] == featIdx && buf[3] == req[3]) {
             std::memcpy(resp, buf, 20);
@@ -214,14 +233,15 @@ std::string HidppClient::ReadDeviceNameLocked(HANDLE h, uint8_t devIdx) {
     int len = rLen[4];
     std::string out;
     out.reserve((size_t)len);
-    for (int off = 0; off < len; off += 16) {
+    bool done = false;
+    for (int off = 0; off < len && !done; off += 16) {
         uint8_t a = (uint8_t)off;
         uint8_t chunk[20] = {};
         if (!CommandLocked(h, devIdx, fName, 1, &a, 1, chunk)) break;
         int take = std::min(16, len - off);
         for (int j = 0; j < take; j++) {
             char c = (char)chunk[4 + j];
-            if (c == '\0') break;
+            if (c == '\0') { done = true; break; }
             out.push_back(c);
         }
     }
@@ -240,14 +260,15 @@ bool HidppClient::ReadLiveBatchLocked(HANDLE h, uint8_t (&replies)[4][20]) {
     // and every write use the normal request/reply path. No reading is skipped
     // or reused from a previous poll. All four replies must match this device,
     // feature and function, in any order, or the entire poll falls back.
-    if (_cachedPid != 0xC547 || _cachedDevIdx == 0xff || _batchDisabled) return false;
+    if (_cachedPid != 0xC547 || _cachedDevIdx == 0xff) return false;
+    if ((!_batchVerified && _batchFailures >= 1) || _batchFailures >= 3) return false;
     const uint8_t features[] = {GetFeatureLocked(h, FEAT_UNIFIED_BATTERY), GetFeatureLocked(h, FEAT_ADJUSTABLE_DPI),
                                 GetFeatureLocked(h, FEAT_REPORT_RATE), GetFeatureLocked(h, FEAT_ONBOARD_PROFILES)};
     for (auto f : features)
         if (!f) return false;
     // A distinct software ID keeps delayed batch replies out of CommandLocked.
     constexpr uint8_t functions[] = {0x1D, 0x2D, 0x1D, 0x2D};
-    _batchDisabled = true;
+    ++_batchFailures;
     for (int i = 0; i < 4; ++i) {
         const uint8_t req[20] = {REPORT_LONG, _cachedDevIdx, features[i], functions[i]};
         if (!hid::WriteReport(h, req, sizeof(req), 120)) return false;
@@ -257,10 +278,13 @@ bool HidppClient::ReadLiveBatchLocked(HANDLE h, uint8_t (&replies)[4][20]) {
     while (pending) {
         const auto now = GetTickCount64();
         uint8_t packet[20]{};
-        if (now >= deadline || !hid::ReadReport(h, packet, sizeof(packet), DWORD(deadline - now))) return false;
+        DWORD rd = 0;
+        if (now >= deadline || !hid::ReadReport(h, packet, sizeof(packet), DWORD(deadline - now), &rd)) return false;
         if (packet[1] != _cachedDevIdx) continue;
-        if (packet[2] == 0xff || packet[2] == 0x8f) return false;
-        if (packet[0] != REPORT_LONG) continue;
+        if ((packet[0] == REPORT_LONG && rd == 20 && packet[2] == 0xff) ||
+            (packet[0] == 0x10 && rd >= 7 && packet[2] == 0x8f))
+            return false;
+        if (packet[0] != REPORT_LONG || rd != 20) continue;
         for (int i = 0; i < 4; ++i) {
             if (packet[2] != features[i] || packet[3] != functions[i] || !(pending & (1u << i))) continue;
             std::memcpy(replies[i], packet, sizeof(packet));
@@ -271,29 +295,33 @@ bool HidppClient::ReadLiveBatchLocked(HANDLE h, uint8_t (&replies)[4][20]) {
     if (replies[0][4] > 100 || !(replies[1][5] || replies[1][6]) || !replies[2][4] ||
         (replies[3][4] != 1 && replies[3][4] != 2))
         return false;
-    _batchDisabled = false;
+    _batchVerified = true;
+    _batchFailures = 0;
     return true;
 }
 
 bool HidppClient::ReadBatteryLocked(HANDLE h, MouseSnapshot& snap, const uint8_t* live) {
     uint8_t resp[20] = {};
+    bool timedOut = false;
     uint8_t fUnified = GetFeatureLocked(h, FEAT_UNIFIED_BATTERY);
-    if (live || (fUnified != 0 && CommandLocked(h, _cachedDevIdx, fUnified, 1, nullptr, 0, resp))) {
+    if (live || (fUnified != 0 && CommandLocked(h, _cachedDevIdx, fUnified, 1, nullptr, 0, resp, 200, &timedOut))) {
         if (live) std::memcpy(resp, live, sizeof(resp));
         snap.hasBattery = true;
         snap.batteryPercent = std::max(0, std::min(100, (int)resp[4]));
         snap.chargingState = (resp[6] <= 4) ? (ChargingState)resp[6] : ChargingState::Unknown;
         return true;
     }
+    if (timedOut) return false; // Mouse is asleep — skip probing unsupported legacy battery features
 
     uint8_t fBat = GetFeatureLocked(h, FEAT_BATTERY_STATUS);
-    if (fBat != 0 && CommandLocked(h, _cachedDevIdx, fBat, 0, nullptr, 0, resp)) {
+    if (fBat != 0 && CommandLocked(h, _cachedDevIdx, fBat, 0, nullptr, 0, resp, 200, &timedOut)) {
         snap.hasBattery = true;
         snap.batteryPercent = std::max(0, std::min(100, (int)resp[4]));
         snap.chargingState = (resp[6] == 1 || resp[6] == 2) ? ChargingState::Recharging
                            : (resp[6] == 3 ? ChargingState::Full : ChargingState::Discharging);
         return true;
     }
+    if (timedOut) return false;
 
     uint8_t fVolt = GetFeatureLocked(h, FEAT_BATTERY_VOLTAGE);
     if (fVolt != 0 && CommandLocked(h, _cachedDevIdx, fVolt, 0, nullptr, 0, resp)) {
@@ -415,6 +443,19 @@ void HidppClient::ReadOnboardInfoLocked(HANDLE h, MouseSnapshot& snap, const uin
         _hasOnboardModeCache = true;
     }
 
+    if (!snap.isOnboardMode) {
+        _cachedActiveSlot = 0;
+        _hasActiveSlotCache = true;
+    } else if (!_hasActiveSlotCache) {
+        uint8_t curProf[20] = {};
+        if (CommandLocked(h, _cachedDevIdx, fOb, 4, nullptr, 0, curProf)) {
+            int active = (curProf[4] << 8) | curProf[5];
+            _cachedActiveSlot = (active >= 1 && active <= 5) ? active : 0;
+        }
+        _hasActiveSlotCache = true;
+    }
+    snap.currentProfileSlot = _cachedActiveSlot;
+
     // Slot-1 flash header (bytes 0..15) holds report rate, default index & all 5 DPIs:
     // Reading just 1 packet (offset 0x0000, 16 bytes) instead of all 16 sector packets cuts RF latency 16x!
     if (!_hasSlot1Cache && _cachedObFmt == 0x04 && (_cachedObSectorSize == 255 || _cachedObSectorSize == 256)) {
@@ -422,7 +463,7 @@ void HidppClient::ReadOnboardInfoLocked(HANDLE h, MouseSnapshot& snap, const uin
         uint8_t hdr[20] = {};
         if (CommandLocked(h, _cachedDevIdx, fOb, 5, hdrArgs, 4, hdr)) {
             _cachedSlot1RateHz = (hdr[4] > 0) ? (1000 / hdr[4]) : 0;
-            _cachedSlot1DefaultIdx = hdr[5];
+            _cachedSlot1DefaultIdx = std::clamp<int>(hdr[5], 0, 4);
             for (int i = 0; i < 5; i++)
                 _cachedSlot1Dpis[i] = hdr[7 + i * 2] | (hdr[8 + i * 2] << 8);
             _hasSlot1Cache = true;
@@ -444,6 +485,7 @@ MouseSnapshot HidppClient::ReadSnapshot(bool forceRescan) {
         busy.lastError = "鼠标通信忙，请稍后刷新";
         return busy;
     }
+    if (busLock.abandoned && _cachedHandle.Valid()) hid::FlushQueue(_cachedHandle.Get());
     if (forceRescan) InvalidateConnectionLocked();
 
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -493,8 +535,9 @@ bool HidppClient::TrySetOnboardDpiIndexForValueLocked(HANDLE h, int dpi) {
     uint8_t fOb = GetFeatureLocked(h, FEAT_ONBOARD_PROFILES);
     if (fOb == 0) return false;
 
-    // Ultra-fast 1-packet path when onboard mode + Slot 1 DPIs are cached!
-    if (_hasOnboardModeCache && _hasOnboardDescCache && _cachedObFmt == 0x04 && _hasSlot1Cache) {
+    // Ultra-fast 1-packet path when onboard mode + active Slot 1 DPIs are cached!
+    if (_hasOnboardModeCache && _hasOnboardDescCache && _cachedObFmt == 0x04 && _hasSlot1Cache &&
+        _cachedActiveSlot == 1) {
         if (!_cachedOnboardMode) return false;
         for (int i = 0; i < 5; i++) {
             if (_cachedSlot1Dpis[i] == dpi) {
@@ -632,6 +675,12 @@ bool HidppClient::SetOnboardMode(bool onboard, std::string& error) {
         if (CommandLocked(h, _cachedDevIdx, fOb, 1, &mode, 1, resp)) {
             _cachedOnboardMode = onboard;
             _hasOnboardModeCache = true;
+            if (!onboard) {
+                _cachedActiveSlot = 0;
+                _hasActiveSlotCache = true;
+            } else {
+                _hasActiveSlotCache = false;
+            }
             return true;
         }
         InvalidateConnectionLocked();
@@ -662,6 +711,8 @@ bool HidppClient::SetCurrentOnboardSlot(int slot, std::string& error) {
         error = "切换板载槽位失败";
         return false;
     }
+    _cachedActiveSlot = slot;
+    _hasActiveSlotCache = true;
     return true;
 }
 
@@ -732,6 +783,7 @@ bool HidppClient::WriteOnboardSlot1(const int dpiLevels[5], int defaultDpiIndex,
     sector[sectorSize - 2] = (uint8_t)((newCrc >> 8) & 0xFF);
     sector[sectorSize - 1] = (uint8_t)(newCrc & 0xFF);
 
+    _hasSlot1Cache = false;
     uint8_t startArgs[6] = { 0x00, 0x01, 0x00, 0x00, (uint8_t)((sectorSize >> 8) & 0xFF), (uint8_t)(sectorSize & 0xFF) };
     uint8_t resp[20] = {};
     if (!CommandLocked(h, _cachedDevIdx, fOb, 6, startArgs, 6, resp, 500)) {
@@ -772,11 +824,19 @@ bool HidppClient::WriteOnboardSlot1(const int dpiLevels[5], int defaultDpiIndex,
     if (enableOnboardMode) {
         uint8_t mHost = 2, mOb = 1, slotArgs[2] = { 0x00, 0x01 }, defIdx = (uint8_t)defaultDpiIndex;
         CommandLocked(h, _cachedDevIdx, fOb, 1, &mHost, 1, resp);
-        CommandLocked(h, _cachedDevIdx, fOb, 1, &mOb, 1, resp);
-        CommandLocked(h, _cachedDevIdx, fOb, 3, slotArgs, 2, resp);
+        if (!CommandLocked(h, _cachedDevIdx, fOb, 1, &mOb, 1, resp) ||
+            !CommandLocked(h, _cachedDevIdx, fOb, 3, slotArgs, 2, resp)) {
+            _hasOnboardModeCache = false;
+            _hasActiveSlotCache = false;
+            _cachedActiveSlot = 0;
+            error = "板载 S1 已写入，但激活板载槽位 1 失败";
+            return false;
+        }
         CommandLocked(h, _cachedDevIdx, fOb, 12, &defIdx, 1, resp);
         _cachedOnboardMode = true;
         _hasOnboardModeCache = true;
+        _hasActiveSlotCache = true;
+        _cachedActiveSlot = 1;
     }
     return true;
 }

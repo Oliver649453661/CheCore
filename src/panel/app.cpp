@@ -130,7 +130,7 @@ void D2dPanelApp::ToggleAnim::Step(bool on, bool pressed, float dt, bool animate
 float D2dPanelApp::FanDrawerY() const {
     int count = 0;
     for (const auto& c : _snap.fans.channels)
-        if (_showAllFans || c.isPresent) ++count;
+        if (c.index >= 0 && c.index < 6 && (_showAllFans || c.isPresent)) ++count;
     return kFanListY + std::max(1, (count + 1) / 2) * kFanStep + 3;
 }
 
@@ -480,7 +480,8 @@ bool D2dPanelApp::TryFastScroll(float oldScroll, float newScroll, bool presentTo
     const RECT exposed{left, dy > 0 ? bottom - shift : top, right, dy > 0 ? bottom : top + shift};
     const int sourceRow = int(std::lround(exact * sc));
     const bool reuse = dy < 0 && size_t(sourceRow + shift) * _surfPxW <= _heroPixels.size() &&
-                       _hoverId != CID_LIGHT_MASTER_TOGGLE && _keyFocus != CID_LIGHT_MASTER_TOGGLE;
+                       _hoverId != CID_LIGHT_MASTER_TOGGLE && _keyFocus != CID_LIGHT_MASTER_TOGGLE &&
+                       _pressedId != CID_LIGHT_MASTER_TOGGLE;
     if (reuse) {
         for (int i = 0; i < shift; ++i)
             std::memcpy(px + (top + i) * _surfPxW + left, _heroPixels.data() + (sourceRow + i) * _surfPxW + left,
@@ -492,6 +493,9 @@ bool D2dPanelApp::TryFastScroll(float oldScroll, float newScroll, bool presentTo
             if (r.inScrollArea) r.y += dy / sc;
         _frameValid = false;
         return false;
+    } else if (presentToWindow && !_offscreenMode && _hwnd && !_selectionAnimating) {
+        SetTimer(_hwnd, kTimerIdleTrim, 1500, nullptr);
+        SetTimer(_hwnd, kTimerDeepHibernate, 30000, nullptr);
     }
     const auto& p = GetPalette();
     const int barLeft = int(std::floor((kChassisW - 6) * sc)), barRight = int(std::ceil((kChassisW - 3) * sc));

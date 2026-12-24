@@ -25,8 +25,9 @@ static bool RunSchtasks(const std::wstring& args, DWORD timeoutMs, DWORD& exitCo
     stderrText.clear();
 
     wchar_t sysDir[MAX_PATH] = {};
-    GetSystemDirectoryW(sysDir, MAX_PATH);
-    std::wstring exe = std::wstring(sysDir) + L"\\schtasks.exe";
+    UINT sysLen = GetSystemDirectoryW(sysDir, MAX_PATH);
+    if (sysLen == 0 || sysLen >= MAX_PATH) return false;
+    std::wstring exe = std::wstring(sysDir, sysLen) + L"\\schtasks.exe";
     std::wstring cmdLine = L"\"" + exe + L"\" " + args;
 
     SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
@@ -42,7 +43,7 @@ static bool RunSchtasks(const std::wstring& args, DWORD timeoutMs, DWORD& exitCo
     si.wShowWindow = SW_HIDE;
     si.hStdOutput = outWr;
     si.hStdError = errWr;
-    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdInput = nullptr;
 
     PROCESS_INFORMATION pi = {};
     std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
@@ -85,6 +86,7 @@ static bool RunSchtasks(const std::wstring& args, DWORD timeoutMs, DWORD& exitCo
 
     if (!finished) {
         TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 200);
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
         CloseHandle(outRd);
@@ -102,19 +104,48 @@ static bool RunSchtasks(const std::wstring& args, DWORD timeoutMs, DWORD& exitCo
 }
 
 static bool CheckDaclAdminOnly(const std::wstring& path, const char* label, std::string& reason) {
+    DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        reason = std::string(label) + " 不存在";
+        return false;
+    }
+    if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        reason = std::string(label) + " 不允许为符号链接或挂载点";
+        return false;
+    }
+
+    PSID ownerSid = nullptr;
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR sd = nullptr;
-    DWORD rc = GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
-                                     nullptr, nullptr, &dacl, nullptr, &sd);
-    if (rc != ERROR_SUCCESS || !dacl) {
+    DWORD rc = GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT,
+                                     OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                                     &ownerSid, nullptr, &dacl, nullptr, &sd);
+    if (rc != ERROR_SUCCESS || !dacl || !ownerSid) {
         if (sd) LocalFree(sd);
         reason = std::string(label) + " 无法读取安全描述符";
         return false;
     }
 
     PSID adminSid = nullptr, systemSid = nullptr;
-    ConvertStringSidToSidW(L"S-1-5-32-544", &adminSid);
-    ConvertStringSidToSidW(L"S-1-5-18", &systemSid);
+    if (!ConvertStringSidToSidW(L"S-1-5-32-544", &adminSid) ||
+        !ConvertStringSidToSidW(L"S-1-5-18", &systemSid)) {
+        if (adminSid) LocalFree(adminSid);
+        if (systemSid) LocalFree(systemSid);
+        LocalFree(sd);
+        reason = "无法初始化安全标识符";
+        return false;
+    }
+
+    if (!EqualSid(ownerSid, adminSid) && !EqualSid(ownerSid, systemSid)) {
+        LPWSTR sidStr = nullptr;
+        ConvertSidToStringSidW(ownerSid, &sidStr);
+        reason = std::string(label) + " 所有者非管理员或 SYSTEM (" + (sidStr ? WideToUtf8(sidStr) : "?") + ")";
+        if (sidStr) LocalFree(sidStr);
+        LocalFree(adminSid);
+        LocalFree(systemSid);
+        LocalFree(sd);
+        return false;
+    }
 
     const DWORD dangerous = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES
                           | DELETE | FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL;
@@ -157,11 +188,33 @@ bool VerifyAdminOnlyWriteAcl(const std::wstring& exePath, std::string& reason) {
     return true;
 }
 
-static bool ApplyAdminOnlyAcl(const std::wstring& dirPath, const std::wstring& exePath) {
+static void EnableOwnershipPrivilegesBestEffort() {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) return;
+    for (const wchar_t* name : { SE_TAKE_OWNERSHIP_NAME, SE_RESTORE_NAME }) {
+        TOKEN_PRIVILEGES tp = {};
+        if (LookupPrivilegeValueW(nullptr, name, &tp.Privileges[0].Luid)) {
+            tp.PrivilegeCount = 1;
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            AdjustTokenPrivileges(tok, FALSE, &tp, sizeof(tp), nullptr, nullptr);
+        }
+    }
+    CloseHandle(tok);
+}
+
+static bool ApplyDirAdminOnlyAcl(const std::wstring& dirPath) {
+    DWORD attr = GetFileAttributesW(dirPath.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+    EnableOwnershipPrivilegesBestEffort();
     PSID adminSid = nullptr, systemSid = nullptr, usersSid = nullptr;
-    ConvertStringSidToSidW(L"S-1-5-32-544", &adminSid);
-    ConvertStringSidToSidW(L"S-1-5-18", &systemSid);
-    ConvertStringSidToSidW(L"S-1-5-32-545", &usersSid);
+    if (!ConvertStringSidToSidW(L"S-1-5-32-544", &adminSid) ||
+        !ConvertStringSidToSidW(L"S-1-5-18", &systemSid) ||
+        !ConvertStringSidToSidW(L"S-1-5-32-545", &usersSid)) {
+        if (adminSid) LocalFree(adminSid);
+        if (systemSid) LocalFree(systemSid);
+        if (usersSid) LocalFree(usersSid);
+        return false;
+    }
 
     EXPLICIT_ACCESSW ea[3] = {};
     auto initEa = [](EXPLICIT_ACCESSW& e, PSID sid, DWORD perms, DWORD inherit) {
@@ -173,29 +226,60 @@ static bool ApplyAdminOnlyAcl(const std::wstring& dirPath, const std::wstring& e
         e.Trustee.ptstrName = (LPWSTR)sid;
     };
 
-    PACL dirAcl = nullptr, fileAcl = nullptr;
+    PACL dirAcl = nullptr;
     initEa(ea[0], systemSid, FILE_ALL_ACCESS, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
     initEa(ea[1], adminSid, FILE_ALL_ACCESS, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
     initEa(ea[2], usersSid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
-    bool ok1 = (SetEntriesInAclW(3, ea, nullptr, &dirAcl) == ERROR_SUCCESS) &&
-               (SetNamedSecurityInfoW((LPWSTR)dirPath.c_str(), SE_FILE_OBJECT,
-                                      DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                                      nullptr, nullptr, dirAcl, nullptr) == ERROR_SUCCESS);
-
-    initEa(ea[0], systemSid, FILE_ALL_ACCESS, NO_INHERITANCE);
-    initEa(ea[1], adminSid, FILE_ALL_ACCESS, NO_INHERITANCE);
-    initEa(ea[2], usersSid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, NO_INHERITANCE);
-    bool ok2 = (SetEntriesInAclW(3, ea, nullptr, &fileAcl) == ERROR_SUCCESS) &&
-               (SetNamedSecurityInfoW((LPWSTR)exePath.c_str(), SE_FILE_OBJECT,
-                                      DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                                      nullptr, nullptr, fileAcl, nullptr) == ERROR_SUCCESS);
-
+    bool ok = (SetEntriesInAclW(3, ea, nullptr, &dirAcl) == ERROR_SUCCESS) &&
+              (SetNamedSecurityInfoW((LPWSTR)dirPath.c_str(), SE_FILE_OBJECT,
+                                     OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
+                                         PROTECTED_DACL_SECURITY_INFORMATION,
+                                     adminSid, nullptr, dirAcl, nullptr) == ERROR_SUCCESS);
     if (dirAcl) LocalFree(dirAcl);
+    LocalFree(adminSid);
+    LocalFree(systemSid);
+    LocalFree(usersSid);
+    return ok;
+}
+
+static bool ApplyFileAdminOnlyAcl(const std::wstring& exePath) {
+    DWORD attr = GetFileAttributesW(exePath.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+    EnableOwnershipPrivilegesBestEffort();
+    PSID adminSid = nullptr, systemSid = nullptr, usersSid = nullptr;
+    if (!ConvertStringSidToSidW(L"S-1-5-32-544", &adminSid) ||
+        !ConvertStringSidToSidW(L"S-1-5-18", &systemSid) ||
+        !ConvertStringSidToSidW(L"S-1-5-32-545", &usersSid)) {
+        if (adminSid) LocalFree(adminSid);
+        if (systemSid) LocalFree(systemSid);
+        if (usersSid) LocalFree(usersSid);
+        return false;
+    }
+
+    EXPLICIT_ACCESSW ea[3] = {};
+    auto initEa = [](EXPLICIT_ACCESSW& e, PSID sid, DWORD perms) {
+        e.grfAccessPermissions = perms;
+        e.grfAccessMode = SET_ACCESS;
+        e.grfInheritance = NO_INHERITANCE;
+        e.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        e.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+        e.Trustee.ptstrName = (LPWSTR)sid;
+    };
+
+    PACL fileAcl = nullptr;
+    initEa(ea[0], systemSid, FILE_ALL_ACCESS);
+    initEa(ea[1], adminSid, FILE_ALL_ACCESS);
+    initEa(ea[2], usersSid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE);
+    bool ok = (SetEntriesInAclW(3, ea, nullptr, &fileAcl) == ERROR_SUCCESS) &&
+              (SetNamedSecurityInfoW((LPWSTR)exePath.c_str(), SE_FILE_OBJECT,
+                                     OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
+                                         PROTECTED_DACL_SECURITY_INFORMATION,
+                                     adminSid, nullptr, fileAcl, nullptr) == ERROR_SUCCESS);
     if (fileAcl) LocalFree(fileAcl);
-    if (adminSid) LocalFree(adminSid);
-    if (systemSid) LocalFree(systemSid);
-    if (usersSid) LocalFree(usersSid);
-    return ok1 && ok2;
+    LocalFree(adminSid);
+    LocalFree(systemSid);
+    LocalFree(usersSid);
+    return ok;
 }
 
 static std::string ExtractXmlTag(const std::string& xml, const char* tag) {
@@ -214,8 +298,9 @@ bool IsAutoStartEnabled() {
     std::string xml, errOut;
     if (!RunSchtasks(L"/Query /TN \"CheCore_AutoStart\" /XML", 4000, code, xml, errOut) || code != 0)
         return false;
-    // schtasks /XML outputs UTF-16LE on some locales; convert if NUL bytes found
-    if (xml.size() >= 4 && xml[1] == '\0') {
+    // schtasks /XML outputs UTF-16LE (with or without FF FE BOM) on some locales
+    const bool hasUtf16Bom = xml.size() >= 2 && (uint8_t)xml[0] == 0xFF && (uint8_t)xml[1] == 0xFE;
+    if (hasUtf16Bom || (xml.size() >= 4 && xml[1] == '\0')) {
         size_t wlen = xml.size() / 2;
         std::wstring ws((const wchar_t*)xml.data(), wlen);
         if (!ws.empty() && ws[0] == 0xFEFF) ws.erase(0, 1);
@@ -225,13 +310,19 @@ bool IsAutoStartEnabled() {
     if (enabled == "false") return false;
     std::string rl = ToLowerAscii(ExtractXmlTag(xml, "RunLevel"));
     if (rl != "highestavailable") return false;
+    size_t firstExec = xml.find("<Exec");
+    if (firstExec == std::string::npos || xml.find("<Exec", firstExec + 5) != std::string::npos)
+        return false;
+    std::string argsTag = ExtractXmlTag(xml, "Arguments");
+    if (argsTag != "--startup") return false;
     std::string cmd = ExtractXmlTag(xml, "Command");
     if (cmd.size() >= 2 && cmd.front() == '"' && cmd.back() == '"') cmd = cmd.substr(1, cmd.size() - 2);
     if (cmd.empty()) return false;
 
     wchar_t fullCmd[MAX_PATH * 2] = {}, fullExp[MAX_PATH * 2] = {};
-    GetFullPathNameW(Utf8ToWide(cmd).c_str(), MAX_PATH * 2, fullCmd, nullptr);
-    GetFullPathNameW(GetProtectedRuntimeExePath().c_str(), MAX_PATH * 2, fullExp, nullptr);
+    DWORD nCmd = GetFullPathNameW(Utf8ToWide(cmd).c_str(), MAX_PATH * 2, fullCmd, nullptr);
+    DWORD nExp = GetFullPathNameW(GetProtectedRuntimeExePath().c_str(), MAX_PATH * 2, fullExp, nullptr);
+    if (nCmd == 0 || nCmd >= MAX_PATH * 2 || nExp == 0 || nExp >= MAX_PATH * 2) return false;
     if (_wcsicmp(fullCmd, fullExp) != 0) return false;
 
     std::string reason;
@@ -265,22 +356,49 @@ bool SetAutoStart(bool enable, std::string& err) {
     size_t slash = targetExe.find_last_of(L"\\/");
     std::wstring targetDir = targetExe.substr(0, slash);
     CreateDirectoryW(targetDir.c_str(), nullptr);
+    if (!ApplyDirAdminOnlyAcl(targetDir)) {
+        err = "设置 runtime 目录管理员 ACL 失败";
+        return false;
+    }
 
     wchar_t fCur[MAX_PATH * 2] = {}, fTgt[MAX_PATH * 2] = {};
-    GetFullPathNameW(curExe.c_str(), MAX_PATH * 2, fCur, nullptr);
-    GetFullPathNameW(targetExe.c_str(), MAX_PATH * 2, fTgt, nullptr);
+    DWORD nCur = GetFullPathNameW(curExe.c_str(), MAX_PATH * 2, fCur, nullptr);
+    DWORD nTgt = GetFullPathNameW(targetExe.c_str(), MAX_PATH * 2, fTgt, nullptr);
+    if (nCur == 0 || nCur >= MAX_PATH * 2 || nTgt == 0 || nTgt >= MAX_PATH * 2) {
+        err = "解析程序路径失败";
+        return false;
+    }
     if (_wcsicmp(fCur, fTgt) != 0) {
-        if (!CopyFileW(curExe.c_str(), targetExe.c_str(), FALSE)) {
+        DWORD tgtAttr = GetFileAttributesW(targetExe.c_str());
+        if (tgtAttr != INVALID_FILE_ATTRIBUTES && (tgtAttr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            err = "目标 runtime 程序存在异常链接";
+            return false;
+        }
+        std::wstring staged = targetExe + L".tmp." + std::to_wstring(GetCurrentProcessId());
+        DWORD stagedAttr = GetFileAttributesW(staged.c_str());
+        if (stagedAttr != INVALID_FILE_ATTRIBUTES) {
+            if ((stagedAttr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                err = "临时部署路径存在异常链接";
+                return false;
+            }
+            DeleteFileW(staged.c_str());
+        }
+        if (!CopyFileW(curExe.c_str(), staged.c_str(), TRUE)) {
             err = "部署受保护程序副本失败";
+            return false;
+        }
+        if (!MoveFileExW(staged.c_str(), targetExe.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(staged.c_str());
+            err = "替换受保护程序副本失败";
             return false;
         }
         std::wstring cfgSrc = GetConfigPath();
         std::wstring cfgDst = targetDir + L"\\config.json";
-        if (FileExistsW(cfgSrc)) CopyFileW(cfgSrc.c_str(), cfgDst.c_str(), FALSE);
+        if (FileExistsW(cfgSrc) && !FileExistsW(cfgDst)) CopyFileW(cfgSrc.c_str(), cfgDst.c_str(), TRUE);
     }
 
-    if (!ApplyAdminOnlyAcl(targetDir, targetExe)) {
-        err = "设置 runtime 目录管理员 ACL 失败";
+    if (!ApplyFileAdminOnlyAcl(targetExe)) {
+        err = "设置 runtime 程序文件管理员 ACL 失败";
         return false;
     }
 

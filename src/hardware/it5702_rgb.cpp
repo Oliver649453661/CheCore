@@ -176,7 +176,7 @@ bool It5702RgbController::SetAllZones(RgbEffectMode mode, uint8_t r, uint8_t g, 
     uint32_t dwColor0 = isOff ? 0u : (((uint32_t)r << 16) | ((uint32_t)g << 8) | b);
 
     uint16_t t0, t1, t2;
-    ComputeTimings(mode, spd, t0, t1, t2);
+    ComputeTimings(isOff ? RgbEffectMode::Off : mode, spd, t0, t1, t2);
 
     if (!saveToFlash && _hasLastApplied && _cachedHandle.Valid() &&
         _lastHwMode == hwMode && _lastBri == effBri && _lastColor == dwColor0 &&
@@ -245,6 +245,7 @@ bool It5702RgbController::SetAllZones(RgbEffectMode mode, uint8_t r, uint8_t g, 
         save[0] = kReportId;
         save[1] = 0x5E;
         if (!SetFeatureRetry(h, save)) {
+            InvalidateCacheLocked();
             err = "灯效已应用，但写入主板闪存 Save(0x5E) 失败";
             return false;
         }

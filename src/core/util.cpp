@@ -1,6 +1,7 @@
 #include "core/util.hpp"
 #include <malloc.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 
 namespace checore {
@@ -43,9 +44,14 @@ std::string TrimAscii(const std::string& s) {
 
 const std::wstring& GetExePath() {
     static const std::wstring cached = []() {
-        wchar_t buf[MAX_PATH * 2] = {};
-        DWORD n = GetModuleFileNameW(nullptr, buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
-        return std::wstring(buf, n);
+        std::vector<wchar_t> buf(MAX_PATH * 2, L'\0');
+        while (buf.size() <= 32768) {
+            DWORD n = GetModuleFileNameW(nullptr, buf.data(), (DWORD)buf.size());
+            if (n == 0) return std::wstring{};
+            if (n < buf.size()) return std::wstring(buf.data(), n);
+            buf.resize(buf.size() * 2, L'\0');
+        }
+        return std::wstring{};
     }();
     return cached;
 }
@@ -54,7 +60,7 @@ const std::wstring& GetExeDir() {
     static const std::wstring cached = []() {
         std::wstring p = GetExePath();
         size_t pos = p.find_last_of(L"\\/");
-        return pos == std::wstring::npos ? L"." : p.substr(0, pos);
+        return pos == std::wstring::npos ? std::wstring(L".") : p.substr(0, pos);
     }();
     return cached;
 }
@@ -69,7 +75,8 @@ bool FileExistsW(const std::wstring& path) {
 
 bool ReadFileUtf8(const std::wstring& path, std::string& out) {
     out.clear();
-    UniqueHandle h(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    UniqueHandle h(CreateFileW(path.c_str(), GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!h.Valid()) return false;
     LARGE_INTEGER sz = {};
@@ -93,7 +100,9 @@ bool ReadFileUtf8(const std::wstring& path, std::string& out) {
 
 bool WriteFileAtomicUtf8(const std::wstring& path, const std::string& content, std::string& err) {
     err.clear();
-    std::wstring tmp = path + L".tmp." + std::to_wstring(GetCurrentProcessId());
+    static std::atomic<uint32_t> sTmpSeq{0};
+    const uint32_t seq = sTmpSeq.fetch_add(1, std::memory_order_relaxed) + 1u;
+    std::wstring tmp = path + L".tmp." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(seq);
     {
         UniqueHandle h(CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (!h.Valid()) {

@@ -39,7 +39,8 @@ private:
     std::mutex _sync;
     std::wstring _cachedPath;
     UniqueHandle _cachedHandle;
-    bool _batchDisabled = false;
+    bool _batchVerified = false;
+    int _batchFailures = 0;
     uint16_t _cachedPid = 0;
     uint8_t _cachedDevIdx = 0;
     std::map<uint16_t, uint8_t> _featureMap;
@@ -61,6 +62,8 @@ private:
     int _cachedSlot1RateHz = 0;
     bool _cachedOnboardMode = false;
     bool _hasOnboardModeCache = false;
+    bool _hasActiveSlotCache = false;
+    int _cachedActiveSlot = 0;
 
     HANDLE EnsureConnectedLocked();
     void InvalidateConnectionLocked();
@@ -75,7 +78,8 @@ private:
     bool ReadSectorLocked(HANDLE h, uint8_t fOb, uint16_t sectorId, int sectorSize, std::vector<uint8_t>& out);
     bool TrySetOnboardDpiIndexForValueLocked(HANDLE h, int dpi);
     bool CommandLocked(HANDLE h, uint8_t devIdx, uint8_t featIdx, uint8_t fnId,
-                       const uint8_t* args, size_t argLen, uint8_t resp[20], DWORD timeoutMs = 200);
+                       const uint8_t* args, size_t argLen, uint8_t resp[20], DWORD timeoutMs = 200,
+                       bool* outTimedOut = nullptr);
 };
 
 } // namespace checore

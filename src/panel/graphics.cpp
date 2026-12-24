@@ -131,8 +131,10 @@ bool D2dPanelApp::InitGraphics() {
         return false;
     if (FAILED(Gfx().pDWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, kIidDWriteFactory,
                                           (IUnknown**)&_dwriteFactory)) ||
-        !_dwriteFactory)
+        !_dwriteFactory) {
+        HibernateGraphics();
         return false;
+    }
 
     D2D1_STROKE_STYLE_PROPERTIES ssp = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
                                                                    D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
@@ -164,8 +166,10 @@ bool D2dPanelApp::InitGraphics() {
     makeFont(monoFam, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, &_tfMonoMd);
     makeFont(monoFam, 11.8f, DWRITE_FONT_WEIGHT_MEDIUM, &_tfMonoSm);
     makeFont(monoFam, 10.5f, DWRITE_FONT_WEIGHT_NORMAL, &_tfMonoXs);
-    return _tfHeading && _tfBrand && _tfTitle && _tfBody && _tfSmall && _tfMicro && _tfMonoLg && _tfMonoMd &&
-           _tfMonoSm && _tfMonoXs;
+    const bool ok = _roundStroke && _tfHeading && _tfBrand && _tfTitle && _tfBody && _tfSmall && _tfMicro &&
+                    _tfMonoLg && _tfMonoMd && _tfMonoSm && _tfMonoXs;
+    if (!ok) HibernateGraphics();
+    return ok;
 }
 
 bool D2dPanelApp::EnsureWicFactory() {
@@ -406,7 +410,31 @@ bool D2dPanelApp::ToggleCaretDirectPixels(bool presentToWindow) {
     const auto* hr = Hit(_focusedInput);
     if (!hr) return false;
     const bool hex = _focusedInput == CID_LIGHT_HEX_INPUT;
-    const auto& mono = _monoCache[hex ? 2 : 1];
+    auto& mono = _monoCache[hex ? 2 : 1];
+    if (!mono.ready && _dwriteFactory) {
+        IDWriteTextFormat* fmt = hex ? _tfMonoSm : _tfMonoMd;
+        if (fmt) {
+            if (mono.tf != fmt) {
+                mono.Release();
+                mono.tf = fmt;
+            }
+            if (!mono.glyphs[0]) {
+                if (SUCCEEDED(_dwriteFactory->CreateTextLayout(L"0", 1, fmt, 64, 64, &mono.glyphs[0])) &&
+                    mono.glyphs[0]) {
+                    mono.glyphs[0]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    mono.glyphs[0]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                    mono.glyphs[0]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                }
+            }
+            DWRITE_TEXT_METRICS metrics{};
+            if (mono.glyphs[0] && SUCCEEDED(mono.glyphs[0]->GetMetrics(&metrics)) &&
+                metrics.widthIncludingTrailingWhitespace > 1 && metrics.height > 1) {
+                mono.advance = metrics.widthIncludingTrailingWhitespace;
+                mono.glyphH = metrics.height;
+                mono.ready = true;
+            }
+        }
+    }
     const float advance = mono.ready ? mono.advance : (hex ? 6.91f : 7.62f);
     const float dipX = hex ? hr->x + 10 + _hexEditText.size() * advance + 1
                            : hr->x + (hr->w + _dpiEditText.size() * advance) * 0.5f + 1;
@@ -447,6 +475,17 @@ void D2dPanelApp::HibernateGraphics() {
         }
     };
     ReleaseRenderTargetOnly();
+    if (_tileDc) {
+        DeleteDC(_tileDc);
+        _tileDc = nullptr;
+    }
+    if (_tileBmp) {
+        DeleteObject(_tileBmp);
+        _tileBmp = nullptr;
+        _tileBits = nullptr;
+    }
+    _tilePxW = 0;
+    _tilePxH = 0;
     ClearTextLayoutCache();
     if (_iconCache) {
         _iconCache->Release();
@@ -530,7 +569,7 @@ void D2dPanelApp::ReleaseSurface() {
 }
 
 bool D2dPanelApp::EnsureRenderTarget() {
-    if (_dcRt && _rt && _br && _d2dFactory && _dwriteFactory) {
+    if (_dcRt && _rt && _br && _d2dFactory && _dwriteFactory && _tfMonoXs) {
         if (!_tileBound && _tileDc && _tilePxW > 0 && _tilePxH > 0) {
             RECT tr{0, 0, _tilePxW, _tilePxH};
             if (FAILED(_dcRt->BindDC(_tileDc, &tr))) {
@@ -542,7 +581,7 @@ bool D2dPanelApp::EnsureRenderTarget() {
         return _tileBound;
     }
     ReleaseRenderTargetOnly();
-    if (!_d2dFactory || !_dwriteFactory || !_iconCache) {
+    if (!_d2dFactory || !_dwriteFactory || !_iconCache || !_tfMonoXs) {
         if (!InitGraphics()) return false;
     }
 
@@ -617,6 +656,7 @@ bool D2dPanelApp::EnsureSurface(int pxW, int pxH) {
     _surfPxH = pxH;
 
     if (!_tileBmp || !_tileDc || _tilePxW != pxW || _tilePxH < wantTileH) {
+        ReleaseRenderTargetOnly();
         if (_tileDc) {
             DeleteDC(_tileDc);
             _tileDc = nullptr;

@@ -51,6 +51,7 @@ function Invoke-Benchmark([string]$mode) {
             Write-Warning "Cold mouse probe incomplete ($key, round $round). Keeping raw times only."
         }
         if ($out -notmatch 'MbColdProbe:[^\r\n]*fans=1') { [void]$notComparable.Add('MbWarmPoll_ms') }
+        if ($out -notmatch 'KeyboardColdProbe:[^\r\n]*conn=1') { [void]$notComparable.Add('KeyboardColdProbe_ms') }
         if ($out -notmatch 'FullWarmParallel:[^\r\n]*mouse=1, rgb=1') {
             [void]$notComparable.Add('FullWarmParallel_ms')
         }

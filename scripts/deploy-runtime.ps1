@@ -29,9 +29,12 @@ function Assert-Protected([string]$Path) {
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin $allowed) { throw "Unexpected runtime owner at $Path" }
     $writes = [Security.AccessControl.FileSystemRights]'Write,Delete,DeleteSubdirectoriesAndFiles,ChangePermissions,TakeOwnership'
+    $genericWriteMask = 0x50000000 # GENERIC_WRITE (0x40000000) | GENERIC_ALL (0x10000000)
     $rules = $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
     foreach ($rule in $rules) {
-        if ($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band $writes) -and
+        $rawRights = [int]$rule.FileSystemRights
+        if ($rule.AccessControlType -eq 'Allow' -and
+            (($rule.FileSystemRights -band $writes) -or ($rawRights -band $genericWriteMask)) -and
             $rule.IdentityReference.Value -notin $allowed) { throw "Runtime is writable outside Administrators/SYSTEM: $Path" }
     }
 }
@@ -39,8 +42,13 @@ function Assert-Protected([string]$Path) {
 function Get-LaunchTask {
     $task = Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue
     if ($task) {
-        if ($task.Actions.Count -ne 1 -or $task.Actions[0].Execute.Trim('"') -ine $target -or
-            $task.Actions[0].Arguments.Trim() -ne '--startup' -or $task.Principal.RunLevel -ne 'Highest') {
+        if ($task.Actions.Count -ne 1) {
+            throw 'The scheduled task does not target this protected CheCore installation.'
+        }
+        $execPath = [string]$task.Actions[0].Execute
+        $execArgs = [string]$task.Actions[0].Arguments
+        if (!$execPath -or $execPath.Trim('"') -ine $target -or
+            $execArgs.Trim() -ne '--startup' -or $task.Principal.RunLevel -ne 'Highest') {
             throw 'The scheduled task does not target this protected CheCore installation.'
         }
     }
@@ -96,8 +104,10 @@ function Get-DaemonId {
     if ($hwnd -eq [IntPtr]::Zero) { return 0 }
     [uint32]$ownerId = 0
     [void][CheCore.Deployment]::GetWindowThreadProcessId($hwnd,[ref]$ownerId)
+    if (!$ownerId) { return 0 }
     $ownerProcess = Get-Process -Id $ownerId -ErrorAction SilentlyContinue
-    if (!$ownerProcess -or $ownerProcess.Path -ine $target) { throw 'The active daemon belongs to a different installation.' }
+    if (!$ownerProcess) { return 0 }
+    if ($ownerProcess.Path -ine $target) { throw 'The active daemon belongs to a different installation.' }
     return $ownerId
 }
 
@@ -138,7 +148,9 @@ function Start-Runtime {
     Start-Sleep -Milliseconds 3200
     if ((Get-DaemonId) -ne $newId) { throw 'New daemon did not remain active.' }
     $newProcess = Get-Process -Id $newId
-    $gfx = @($newProcess.Modules | Where-Object { $_.ModuleName -in @('d2d1.dll','dwrite.dll','windowscodecs.dll') })
+    $gfx = @($newProcess.Modules | Where-Object {
+        $_.ModuleName -match '^(d2d1|dwrite|d3d\w*|dxgi|dwmapi|windowscodecs|ole32|oleaut32|wbem\w*)\.dll$'
+    })
     Write-DeployLog "PID=$newId WS_KiB=$($newProcess.WorkingSet64/1KB) Private_KiB=$($newProcess.PrivateMemorySize64/1KB) Handles=$($newProcess.HandleCount) Graphics=$($gfx.Count)"
 }
 
@@ -227,10 +239,11 @@ namespace CheCore {
         $rollback = Join-Path $backup 'rollback.tmp'
         Copy-Item -LiteralPath $previous -Destination $rollback
         [IO.File]::Replace($rollback,$target,(Join-Path $backup 'failed.exe'))
+        Assert-Protected $target
         Write-DeployLog 'OLD_BINARY_RESTORED'
     }
     if ($restart -and !(Get-DaemonId)) { Start-Runtime }
     throw $reason
 } finally {
-    if ($LogPath) { Copy-Item -LiteralPath $journal -Destination $LogPath }
+    if ($LogPath -and (Test-Path -LiteralPath $journal)) { Copy-Item -LiteralPath $journal -Destination $LogPath }
 }

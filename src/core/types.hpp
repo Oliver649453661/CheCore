@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace checore {
@@ -263,6 +264,7 @@ struct AppConfig {
 
     std::string fanProfile = "Bios";
     FanChannelConfig customChannels[6];
+    bool loadFailed = false;
 
     AppConfig();
     void Normalize();
@@ -356,12 +358,19 @@ struct LightingApplyResult {
         }
         if ((!mbAttempted || mbOk) && (!ramAttempted || ramOk) && kbAttempted && !kbOk)
             return okLabel + " · 键盘: " + (kbError.empty() ? std::string("休眠或离线") : kbError);
-        if (mbAttempted && mbOk && ramAttempted && !ramOk)
+        if (mbAttempted && mbOk && ramAttempted && !ramOk && (!kbAttempted || kbOk))
             return "主板已应用 · " + (ramError.empty() ? std::string("内存失败") : ramError);
-        if (mbAttempted && !mbOk && ramAttempted && ramOk)
+        if (mbAttempted && !mbOk && ramAttempted && ramOk && (!kbAttempted || kbOk))
             return "内存已应用 · 主板: " + (mbError.empty() ? std::string("失败") : mbError);
-        return (mbError.empty() ? std::string("主板失败") : mbError) +
-               (ramAttempted && !ramError.empty() ? (" / " + ramError) : std::string());
+        std::string parts;
+        auto appendErr = [&](const std::string& msg) {
+            if (!parts.empty()) parts += " / ";
+            parts += msg;
+        };
+        if (mbAttempted && !mbOk) appendErr(mbError.empty() ? "主板失败" : mbError);
+        if (ramAttempted && !ramOk) appendErr(ramError.empty() ? "内存失败" : ramError);
+        if (kbAttempted && !kbOk) appendErr(kbError.empty() ? "键盘休眠或离线" : kbError);
+        return parts.empty() ? okLabel : parts;
     }
 };
 
@@ -381,7 +390,7 @@ struct SharedFanRow {
 
 struct SharedSnapshotShm {
     uint32_t magic;        // 0x43484331 ('CHC1')
-    uint32_t version;      // 1
+    uint32_t version;      // 3 (kShmVersion)
     volatile LONG seq;     // seqlock counter (odd = writing, even = stable)
     uint32_t daemonPid;
     uint64_t daemonHwnd;
@@ -429,7 +438,7 @@ struct SharedSnapshotShm {
     char ramSummary[96];
     char mbChipName[48];
 
-    // Keyboard (CHC2)
+    // Keyboard (v3)
     uint8_t kbConnected;
     uint8_t kbReceiverPresent;
     uint8_t kbAsleep;
@@ -457,6 +466,8 @@ struct SharedSnapshotShm {
 };
 #pragma pack(pop)
 static_assert(sizeof(SharedSnapshotShm) == 628);
+static_assert(std::is_trivially_copyable_v<SharedSnapshotShm>);
+static_assert(offsetof(SharedSnapshotShm, seq) % 4 == 0);
 static_assert(offsetof(SharedSnapshotShm, mouseSlot1Dpis) == 68);
 static_assert(offsetof(SharedSnapshotShm, isAdmin) == 176);
 static_assert(offsetof(SharedSnapshotShm, kbConnected) == 488);

@@ -14,8 +14,15 @@ if (!$SkipBuild) {
 }
 
 function Invoke-Checked([string]$program, [string[]]$arguments, [int]$expected = 0) {
-    $output = & $program @arguments | Out-String
-    if ($LASTEXITCODE -ne $expected) { throw "Unexpected exit code $LASTEXITCODE, $program $arguments. $output" }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $program @arguments 2>&1 | Out-String
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($code -ne $expected) { throw "Unexpected exit code $code, $program $arguments. $output" }
     return $output.Trim()
 }
 
@@ -31,10 +38,18 @@ $objdump = $bins | ForEach-Object { Join-Path $_ 'objdump.exe' } | Where-Object 
 if (!$objdump) { $objdump = (Get-Command objdump.exe).Source }
 $imports = Invoke-Checked $objdump @('-p',$exe)
 if ($imports -notmatch 'DLL Name:\s+KERNEL32\.dll' -or
-    $imports -match 'DLL Name:\s+(d2d1|dwrite|d3d\w*|dxgi|dwmapi|windowscodecs|ole32|oleaut32|wbem\w*|libgcc\S*|libstdc\S*|libwinpthread\S*)\.dll') {
+    $imports -match 'DLL Name:\s+(d2d1|dwrite|d3d\w*|dxgi|dwmapi|windowscodecs|ole32|oleaut32|combase|gdiplus|winhttp|wininet|wbem\w*|libgcc\S*|libstdc\S*|libwinpthread\S*)\.dll') {
     throw 'Unexpected static GUI, COM, WMI or non-system runtime import'
 }
-Write-Host "PASS resident import table"
+if ($imports -match 'DllCharacteristics\s+([0-9a-fA-F]+)') {
+    $dllChars = [Convert]::ToInt32($Matches[1], 16)
+    if (($dllChars -band 0x0160) -ne 0x0160) {
+        throw ("Missing PE hardening flags (HIGH_ENTROPY_VA/DYNAMIC_BASE/NX_COMPAT): 0x{0:X4}" -f $dllChars)
+    }
+} else {
+    throw 'Could not parse DllCharacteristics from PE header'
+}
+Write-Host "PASS resident import table & PE security flags"
 
 # Check every ICO frame, including the small 125% and 150% shell sizes.
 $icons = [IO.File]::ReadAllBytes((Join-Path $root 'assets\CheCore.ico'))
@@ -46,7 +61,8 @@ foreach ($i in 0..($sizes.Count-1)) {
     $entry = 6+$i*16
     $len = [BitConverter]::ToUInt32($icons,$entry+8)
     $offset = [BitConverter]::ToUInt32($icons,$entry+12)
-    if ($icons[$entry] -ne ($sizes[$i]%256) -or $len+$offset -gt $icons.Length -or
+    $dim = $sizes[$i] % 256
+    if ($icons[$entry] -ne $dim -or $icons[$entry+1] -ne $dim -or $len -lt 8 -or $len+$offset -gt $icons.Length -or
         [BitConverter]::ToString($icons,$offset,8) -ne '89-50-4E-47-0D-0A-1A-0A') { throw "Bad ICO frame $i" }
 }
 Write-Host "PASS $($sizes.Count) shell icon sizes"
@@ -66,14 +82,16 @@ $cases = @(
     @('lighting', 'light', 'preview-lighting-light.png','--color','#22C55E'),
     @('lighting', 'dark',  'preview-memory.png','--expanded','--color','#F59E0B')
 )
+$renderedPreviews = @()
 foreach ($case in $cases) {
     $path = Join-Path $work $case[2]
     $options = @('--render-preview',$path,$case[1],'--page',$case[0])
     if ($case.Count -gt 3) { $options += $case[3..($case.Count-1)] }
     $result = Invoke-Checked $previewExe $options
     if ($result -notmatch '^RENDERED_OK' -or (Get-Item -LiteralPath $path).Length -lt 1024) { throw "Render failed $path" }
-    if ($UpdatePreviews) { Copy-Item -LiteralPath $path -Destination (Join-Path $root 'assets') -Force }
+    $renderedPreviews += $path
 }
+Remove-Item -LiteralPath (Join-Path $work 'invalid.png') -Force -ErrorAction SilentlyContinue
 $null = Invoke-Checked $previewExe @('--render-preview',(Join-Path $work 'offline.png'),'dark','--offline','--dpi','120')
 $null = Invoke-Checked $previewExe @('--render-preview',(Join-Path $work 'invalid.png'),'dark','--page','invalid') 2
 $null = Invoke-Checked $previewExe @('--render-preview',(Join-Path $work 'invalid.png'),'dark','--dpi','0') 2
@@ -85,12 +103,16 @@ $colors = foreach ($color in 'ffffff','#000000','#22c55e','off') {
     (Get-FileHash -LiteralPath $png).Hash
 }
 if (@($colors | Sort-Object -Unique).Count -ne 4) { throw 'Changing the light did not change the mouse page' }
-foreach ($name in 'config.json','bios_baseline.json') {
+foreach ($name in 'config.json','bios_baseline.json','CheCore.err.log','invalid.png') {
     if (Test-Path -LiteralPath (Join-Path $work $name)) { throw "Offline checks created unexpected file $name" }
 }
 Write-Host "PASS light colors, themes, pages, DPI, offline and expanded previews"
 $bench = Invoke-Checked $previewExe @('--bench-ui')
-if ($bench -notmatch 'OK_LIVE' -or $bench -notmatch 'wakeOk=YES' -or $bench -notmatch 'GfxDlls_Hibernated:\s+NONE') {
+if ($bench -notmatch 'OK_LIVE' -or $bench -notmatch 'wakeOk=YES' -or $bench -notmatch 'GfxDlls_Hibernated:\s+NONE' -or
+    $bench -match 'ScrollFastBlit\(200\):\s+0\.0 ') {
     throw "Wake or render failure. $bench"
+}
+if ($UpdatePreviews) {
+    foreach ($p in $renderedPreviews) { Copy-Item -LiteralPath $p -Destination (Join-Path $root 'assets') -Force }
 }
 Write-Host $bench
