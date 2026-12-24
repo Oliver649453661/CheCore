@@ -252,6 +252,9 @@ void D2dPanelApp::Painter::KeyboardPage() {
 
     if (record || Row(y + 142, 32)) {
         Caption(Glyph::Light, L"键盘背光", y + 144);
+        Button(CID_KB_SAVE_FLASH, right - 255, y + 142, 96, 30, app._kbSaving ? L"写入中…" : L"写入键盘",
+               Glyph::Save, false, online && !app._kbSaving,
+               L"保存当前灯效到键盘，写入时会熄灯。完成后无需 CheCore 维持");
         Button(CID_KB_SYNC_BTN, right - 151, y + 142, 99, 30, synced ? L"同步主板" : L"独立调色",
                synced ? Glyph::Link : Glyph::Unlink, synced && online, online, L"切换同步主板或独立调色");
         Switch(CID_KB_ENABLE_TOGGLE, app._kbToggleAnim, right - 37, y + 147, lit, online,

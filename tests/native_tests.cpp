@@ -121,15 +121,62 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         cancelGen.store(8);
         REQUIRE((ByKeyboardClient::CancelToken{&cancelGen, 7}).Cancelled());
 
-        // Hardware LED lockout unlock-catch windows (verified against SH68F90 200ms/600ms/3000ms timers)
-        const auto wiredClean = ByKeyboardClient::ComputeUnlockWindow(true, false);
-        const auto rfClean = ByKeyboardClient::ComputeUnlockWindow(false, false);
-        const auto wiredWarm = ByKeyboardClient::ComputeUnlockWindow(true, true);
-        const auto rfWarm = ByKeyboardClient::ComputeUnlockWindow(false, true);
-        REQUIRE(wiredClean.holdStartMs < 200 && wiredClean.holdEndMs > 200);
-        REQUIRE(rfClean.holdStartMs < 600 && rfClean.holdEndMs > 600);
-        REQUIRE(wiredWarm.holdStartMs < 3000 && wiredWarm.holdEndMs > 3000);
-        REQUIRE(rfWarm.holdStartMs == wiredWarm.holdStartMs && rfWarm.holdEndMs == wiredWarm.holdEndMs);
+        // Guard both active previews and already-released last frames, including across clients.
+        REQUIRE(b87::WriteReadyAt(0, 0, false) == 0);
+        REQUIRE(b87::WriteReadyAt(100, 0, false) >= 2110);
+        REQUIRE(b87::WriteReadyAt(100, 0, true) == b87::WriteReadyAt(100, 0, false));
+        REQUIRE(b87::WriteReadyAt(100, 2700, false) == 3360);
+        REQUIRE(b87::WriteReadyAt(100, 2700, true) == 2940);
+
+        context = "B87 preview hue, per-key framing and interrupted transitions";
+        const auto red = b87::MakeScene(1, {239, 68, 68}, 4, 3);
+        const auto blue = b87::MakeScene(1, {37, 99, 235}, 4, 3);
+        const auto wave = b87::MakeScene(11, {}, 3, 3);
+        const auto stars = b87::MakeScene(8, {168, 85, 247}, 4, 3);
+        const auto r = b87::Render(red, 0), b = b87::Render(blue, 0);
+        const auto w = b87::Render(wave, 0), s = b87::Render(stars, 120);
+        REQUIRE(b87::IsSolid(r) && b87::IsSolid(b));
+        REQUIRE(!b87::IsSolid(w) && !b87::IsSolid(s));
+        REQUIRE(w != b87::Render(wave, 500) && s != b87::Render(stars, 500));
+        REQUIRE(b87::Render(b87::MakeScene(7, red.color, 4, 3), 100) == b87::Frame{});
+        REQUIRE(b87::Render(b87::MakeScene(12, red.color, 4, 3), 100) == b87::Frame{});
+        REQUIRE(b87::Render(b87::MakeScene(11, {}, 0, 3), 0) == b87::Frame{});
+        REQUIRE(b87::Blend(r, w, 0) == r && b87::Blend(r, w, 1) == w);
+        const auto mid = b87::Blend(r, w, 0.55);
+        REQUIRE(b87::Blend(mid, s, 0) == mid && b87::Blend(mid, s, 1) == s);
+        auto previous = r;
+        for (int step = 1; step <= 64; ++step) {
+            const double progress = double(step) / 64;
+            const auto mix = b87::Blend(r, b, progress);
+            REQUIRE(b87::IsSolid(mix) && mix.front() != b87::Rgb{});
+            REQUIRE(mix[0][0] <= previous[0][0] && mix[0][1] >= previous[0][1] && mix[0][2] >= previous[0][2]);
+            previous = mix;
+            const auto patterned = b87::Blend(w, s, progress);
+            REQUIRE(patterned != b87::Frame{} && !b87::IsSolid(patterned));
+            b87::Frame encoded{};
+            const auto message = b87::EncodeGroups(patterned, &encoded);
+            REQUIRE(message.size <= 190 && message.size > 0);
+            std::array<bool, 126> seen{};
+            b87::Frame unpacked{};
+            size_t groups = 0;
+            for (size_t pos = 0; pos < message.size;) {
+                REQUIRE(pos + 4 <= message.size);
+                const b87::Rgb value{message.bytes[pos], message.bytes[pos+1], message.bytes[pos+2]};
+                const auto count = message.bytes[pos+3];
+                pos += 4;
+                REQUIRE(value != b87::Rgb{} && count && pos + count <= message.size);
+                for (unsigned k = 0; k < count; ++k) {
+                    const auto slot = message.bytes[pos++];
+                    REQUIRE(slot < seen.size() && !seen[slot]);
+                    seen[slot] = true;
+                    unpacked[slot] = value;
+                }
+                ++groups;
+            }
+            REQUIRE(groups <= b87::kMaxGroups && unpacked == encoded);
+            for (size_t k = 0; k < patterned.size(); ++k)
+                REQUIRE((patterned[k] == b87::Rgb{}) == !seen[k]);
+        }
 
         // SeedFromSnapshot hydrates fresh ephemeral panel instances without touching USB HID
         ByKeyboardClient seededClient;
@@ -149,11 +196,28 @@ bool D2dPanelApp::SelfTest(std::string& report) {
                 ramSolid[4] == 0x23 && ramSolid[5] == 0x38 && ramSolid[6] == 0xBD && ramSolid[7] == 0xF8 &&
                 ramSolid[19] == ByKeyboardClient::Checksum(std::span<const uint8_t>(ramSolid.data(), 19)));
         const std::array<uint8_t, 10> row10 = {7, 13, 19, 25, 31, 37, 43, 49, 55, 61};
-        auto ramPerKey = ByKeyboardClient::BuildRamPerKeyPackets(0xEF, 0x44, 0x44, row10);
-        REQUIRE(ramPerKey.size() == 1 && ramPerKey[0][1] == 0x88 && ramPerKey[0][4] == 0x1E &&
-                ramPerKey[0][5] == 0xEF && ramPerKey[0][8] == 10 && ramPerKey[0][9] == 7 &&
-                ramPerKey[0][18] == 61 &&
-                ramPerKey[0][19] == ByKeyboardClient::Checksum(std::span<const uint8_t>(ramPerKey[0].data(), 19)));
+        b87::Frame alert{}, encoded{};
+        for (auto slot : row10) alert[slot] = {0xEF, 0x44, 0x44};
+        const auto alertMsg = ByKeyboardClient::BuildRamMessage(alert, encoded);
+        const auto& ap = alertMsg.packets[0];
+        REQUIRE(encoded == alert && alertMsg.count == 1 && ap[1] == 0x88 && ap[4] == 0x1E);
+        REQUIRE(ap[5] == 0xEF && ap[8] == 10 && ap[9] == 7 && ap[18] == 61);
+        for (const auto& frame : {r, w, s, mid, alert, b87::Frame{}}) {
+            const auto msg = ByKeyboardClient::BuildRamMessage(frame, encoded);
+            const auto usb = ByKeyboardClient::BuildWiredRamFrame(frame);
+            const bool solid = b87::IsSolid(frame);
+            REQUIRE(usb[0] == 6 && usb[1] == 8 && usb[2] == (solid ? 2 : 0) && usb[4] == 1);
+            REQUIRE((usb[6] + 256 * usb[7]) == (solid ? 3 : 378));
+            REQUIRE(!std::memcmp(usb.data()+8, frame.data(), solid ? 3 : 378));
+            REQUIRE(msg.count && msg.count <= msg.packets.size());
+            REQUIRE(encoded == frame);
+            for (size_t i = 0; i < msg.count; ++i) {
+                const auto& pkt = msg.packets[i];
+                REQUIRE(pkt[0] == 0x13 && pkt[1] == 0x88 && pkt[2] == msg.count && pkt[3] == i);
+                REQUIRE((pkt[4] >> 4) == (solid ? 2 : 1) && (pkt[4] & 15) <= 14);
+                REQUIRE(pkt[19] == ByKeyboardClient::Checksum(std::span(pkt).first(19)));
+            }
+        }
 
         std::array<uint8_t, ByKeyboardClient::kLedConfigLen> cfg{};
         cfg[3] = 3;    // debounce level 4
@@ -218,6 +282,28 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         // Wave maps to supported Neon Stream (11) with multicolor slot 7 and never writes effect 6
         REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, palSpan, true, "Wave", 0x11, 0x22, 0x33, 100, 5, palChanged));
         REQUIRE(!palChanged && cfg[10] == 11 && cfg[56 + 22] == 4 && cfg[57 + 22] == 0x47);
+
+        context = "B87 live IPC, native write policy and colour slots";
+        for (int effect : {0, 1, 2, 3, 7, 8, 11, 12}) {
+            const auto scene = b87::MakeScene(effect, {91, 173, 249}, 4, 3);
+            b87::Scene decoded{};
+            REQUIRE(b87::Unpack(b87::Pack(scene), scene.speed, decoded) && decoded == scene);
+            REQUIRE(!b87::Unpack(b87::Pack(scene), 5, decoded));
+            REQUIRE(b87::NeedsWrite(scene, true));
+            REQUIRE(b87::NeedsWrite(scene, false) == (effect == 7 || effect == 12));
+        }
+        b87::Scene invalid{};
+        REQUIRE(!b87::Unpack(0x06000000, 4, invalid) && !b87::Unpack(1ull << 32, 1, invalid));
+        REQUIRE(b87::SameOutput(red, b87::MakeScene(1, red.color, 4, 0)));
+        REQUIRE(!b87::SameOutput(wave, b87::MakeScene(11, {}, 3, 1)));
+        REQUIRE(b87::FrameInterval(red, false) >= 750 && b87::FrameInterval(red, false) < 1000);
+        REQUIRE(b87::FrameInterval(wave, false) >= 80);
+        auto alt = wiredPal;
+        const size_t amber = 8 * 21 + 4 * 3;
+        alt[amber] = 0xF5; alt[amber+1] = 0x9E; alt[amber+2] = 0x0B;
+        const auto originalPal = alt;
+        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, alt, true, "Twinkle", 0xF5, 0x9E, 0x0B, 100, 4, palChanged));
+        REQUIRE(!palChanged && alt == originalPal && cfg[10] == 8 && (cfg[73] & 15) == 4);
 
         // Bus-targeted lighting requests and status summaries
         AppConfig lcfg;
@@ -435,6 +521,75 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         view.SelectPage(Page::Mouse);
         REQUIRE(view.LayoutAndPaint(false) && view.GetPalette().lights.Primary() == 0xFFF59E0B);
         REQUIRE(view._brushes.finish == redShell);
+    }
+
+    context = "keyboard panel queues previews independently of board persistence";
+    {
+        // Use only a private message-only window and an unserviced queue. No daemon,
+        // HID session, settings file, or external notification is involved.
+        D2dPanelApp ui(0, 0, true);
+        ui.PopulateSample();
+        ui._config.syncKbWithMotherboard = false;
+        ui._config.kbEnabled = ui._config.lightsEnabled = true;
+        ui._config.kbBrightness = 100;
+        ui._page = Page::Keyboard;
+        ui.SyncLiveSlidersFromState();
+        REQUIRE(ui.InitGraphics() && ui.LayoutAndPaint(false));
+        ui._mbQSignal.Reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        ui._hwnd = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+        REQUIRE(ui._hwnd && ui._mbQSignal.Valid());
+        ui._demo = false;
+        REQUIRE(ui.CanKbLivePreview());
+        ui.HandleClick(CID_KB_MODE_3);
+        REQUIRE(ui._hasCoalescedKbPreview && !ui._hasCoalescedLight && !ui._kbCommitPending);
+        REQUIRE(ui._coalescedKbPreview.scene.effect == 11);
+        const auto waveGen = ui._kbLightGen.load();
+        ui.HandleClick(CID_KB_MODE_2);
+        REQUIRE(ui._coalescedKbPreview.scene.effect == 8 && ui._kbLightGen.load() != waveGen);
+        ui.HandleClick(CID_KB_SWATCH_4);
+        REQUIRE(ui._coalescedKbPreview.scene.effect == 8);
+        REQUIRE((ui._coalescedKbPreview.scene.color == b87::Rgb{0x22, 0xC5, 0x5E}));
+        ui.FlushPendingKbCommit();
+        ui.HandOffKbCommitToDaemon();
+        REQUIRE(!ui._kbCommitPending && !ui._hasCoalescedLight && ui._mbQ.empty());
+        ui.HandleClick(CID_KB_MODE_1);
+        REQUIRE(ui._kbCommitPending && ui._coalescedKbPreview.scene.effect == 7);
+        ui.FlushPendingKbCommit();
+        REQUIRE(ui._kbCommitPending && !ui._hasCoalescedLight);
+        ui._kbCommitDue = 0;
+        ui.FlushPendingKbCommit();
+        REQUIRE(!ui._kbCommitPending && ui._hasCoalescedLight && ui._coalescedLightReq.touchKb);
+        REQUIRE(!ui._hasCoalescedKbPreview && ui._coalescedLightReq.kbMode == "Ripple");
+        ui.HandleClick(CID_KB_MODE_3);
+        ui.HandleClick(CID_KB_SWATCH_6);
+        REQUIRE(!ui._hasCoalescedLight && ui._coalescedKbPreview.scene.effect == 1);
+        REQUIRE((ui._coalescedKbPreview.scene.color == b87::Rgb{0xEF, 0x44, 0x44}));
+        ui._config.syncKbWithMotherboard = true;
+        ui._config.mbMode = "Wave";
+        ui._config.mbBrightness = 50;
+        ui._hexEditText = "123456";
+        ui.ApplyTypedHex();
+        REQUIRE(ui._config.mbMode == "Static" && ui._coalescedKbPreview.scene.effect == 1);
+        REQUIRE(!ui._kbCommitPending && ui._coalescedLightReq.touchMb && !ui._coalescedLightReq.touchKb);
+        REQUIRE((ui._coalescedKbPreview.scene.color == b87::Rgb{9, 26, 43}));
+        ui._kbCommitDue = 0;
+        ui.FlushPendingKbCommit();
+        REQUIRE(!ui._kbCommitPending && !ui._coalescedLightReq.touchKb);
+        ui.PreviewKbBrightness(25);
+        REQUIRE(ui._coalescedLightReq.touchMb && !ui._coalescedLightReq.touchKb);
+        REQUIRE((ui._coalescedKbPreview.scene.color == b87::Rgb{5, 13, 22}));
+        REQUIRE(ui.Hit(CID_KB_SAVE_FLASH) && ui.Hit(CID_KB_SAVE_FLASH)->enabled);
+        ui.HandleClick(CID_KB_SAVE_FLASH);
+        REQUIRE(ui._kbSaving && !ui._kbCommitPending && ui._mbQ.size() == 1);
+        REQUIRE(!ui._hasCoalescedKbPreview && ui._hasCoalescedLight && !ui._coalescedLightReq.touchKb);
+        ui.HandleClick(CID_KB_SAVE_FLASH);
+        REQUIRE(ui._mbQ.size() == 1);
+        ui._snap.keyboard.isBluetooth = true;
+        REQUIRE(!ui.CanKbLivePreview());
+        ui._demo = true;
+        DestroyWindow(ui._hwnd);
+        ui._hwnd = nullptr;
+        ui._pendingConfig.reset();
     }
 
     context = "device-dependent artwork and reconnect";

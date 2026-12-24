@@ -103,6 +103,7 @@ private:
         CID_LIGHT_KB_SWATCH_6,
         CID_LIGHT_KB_SWATCH_7,
         CID_LIGHT_KB_BRI_SLIDER,
+        CID_KB_SAVE_FLASH,
         CID_KB_SYNC_BTN,
         CID_KB_ENABLE_TOGGLE,
         CID_KB_MODE_0,
@@ -408,9 +409,7 @@ private:
     std::optional<AppConfig> _pendingConfig;
     UniqueHandle _mbQSignal;
     struct KbRamPreviewReq {
-        bool enabled = true;
-        uint8_t r = 0, g = 0, b = 0;
-        int brightness = 100;
+        b87::Scene scene{};
         uint64_t gen = 0;
     };
     bool _hasCoalescedLight = false;
@@ -418,8 +417,9 @@ private:
     std::string _coalescedLightLabel;
     bool _hasCoalescedKbPreview = false;
     KbRamPreviewReq _coalescedKbPreview{};
-    bool _hasCoalescedKbKeepalive = false;
+    ULONGLONG _kbCommitDue = 0;
     bool _kbCommitPending = false;
+    bool _kbSaving = false;
     std::string _kbCommitLabel;
     std::atomic<uint64_t> _lightWriteGen{0};
     std::atomic<uint64_t> _kbLightGen{0};
@@ -510,6 +510,7 @@ private:
     void UpdateSliderFromMouse(float dipX, bool commit);
     static bool IsSlider(ControlId id);
     void SetMasterLighting(bool on);
+    void SelectBoardColor(const std::string& hex);
     void DetachKeyboardFromSync();
     void FocusInput(ControlId id);
     void CancelDrag();
@@ -519,12 +520,13 @@ private:
 
     // Hardware dispatches
     void QueueConfigSave();
+    void SaveKeyboardLighting();
     void SendLighting(const LightingRequest& request, const std::string& label, uint64_t gen, uint64_t kbGen);
     void DispatchLighting(bool saveFlash, const std::string& okLabel, bool touchMb = true, bool touchRam = true,
-                          bool touchKb = true);
-    bool CanKbLivePreview(bool syncedPath) const;
-    void QueueKbRamPreview(bool enabled, const std::string& hex, int brightnessPercent);
-    void ScheduleKbCommit(const std::string& okLabel);
+                          bool touchKb = true, bool commitKb = false);
+    bool CanKbLivePreview() const;
+    void QueueKbRamPreview(const b87::Scene& scene);
+    void PreviewKbBrightness(int percent);
     void FlushPendingKbCommit();
     void HandOffKbCommitToDaemon();
     void ApplyKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, int debounceLevel,

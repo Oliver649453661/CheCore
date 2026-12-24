@@ -7,8 +7,8 @@ using namespace panel;
 
 void D2dPanelApp::ClosePanel(bool lostFocus) {
     if (_closing || !_hwnd) return;
+    if (_draggingSlider != CID_NONE) CancelDrag();
     _closing = true;
-    HandOffKbCommitToDaemon();
     _shm.SetPanelClosedTick(lostFocus ? GetTickCount64() : 0);
     DestroyWindow(_hwnd);
 }
@@ -297,18 +297,6 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             FlushPendingKbCommit();
             return 0;
         }
-        if (wp == kTimerKbKeepalive) {
-            if (_kbCommitPending && !_closing && !_demo && _mbQSignal.Valid()) {
-                {
-                    std::lock_guard<std::mutex> lk(_mbQMutex);
-                    _hasCoalescedKbKeepalive = true;
-                }
-                SetEvent(_mbQSignal.Get());
-            } else {
-                KillTimer(_hwnd, kTimerKbKeepalive);
-            }
-            return 0;
-        }
         if (wp == kTimerIdleTrim) {
             KillTimer(_hwnd, kTimerIdleTrim);
             if (!_selectionAnimating && _draggingSlider == CID_NONE && !_closing) {
@@ -336,7 +324,6 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         KillTimer(hw, kTimerIdleTrim);
         KillTimer(hw, kTimerDeepHibernate);
         KillTimer(hw, kTimerKbCommit);
-        KillTimer(hw, kTimerKbKeepalive);
         {
             std::lock_guard<std::mutex> lk(_uiSyncLock);
             _hwnd = nullptr;
@@ -480,6 +467,9 @@ int D2dPanelApp::RunInteractive() {
         if (!_pendingConfig->Save(error)) OutputDebugStringA(error.c_str());
         _pendingConfig.reset();
     }
+    // A queued save and final RAM frame must complete before the tray reads
+    // the final choice. The flyout is already hidden at this point.
+    HandOffKbCommitToDaemon();
     NotifyDaemonSync(true);
 
     // Forward Quit / Elevate requests cleanly to resident daemon

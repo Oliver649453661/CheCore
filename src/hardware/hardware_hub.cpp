@@ -108,31 +108,15 @@ bool HardwareHub::SetKeyboardSettings(int sleepMinutes, bool knobLightingMode, b
     return _keyboard.ApplySettings(sleepMinutes, knobLightingMode, winKeyLocked, debounceLevel, err);
 }
 
-bool HardwareHub::PreviewKeyboardLighting(bool enabled, uint8_t r, uint8_t g, uint8_t b, int brightnessPercent,
-                                          ByKeyboardClient::CancelToken cancel) {
-    return _keyboard.PreviewLighting(enabled, r, g, b, brightnessPercent, cancel);
-}
-
-bool HardwareHub::KeepAliveKeyboardRam() {
-    return _keyboard.KeepAliveRam();
-}
-
 LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req, ByKeyboardClient::CancelToken kbCancel) {
     LightingApplyResult res;
     const bool on = req.lightsEnabled;
-    const bool kbOn = on && req.kbEnabled;
-    const std::string kbMode = kbOn ? (req.syncKbWithMotherboard ? req.mbMode : req.kbMode) : "Off";
-    uint8_t kbR = 255, kbG = 255, kbB = 255;
-    AppConfig::ParseHexRgb(req.syncKbWithMotherboard ? req.mbColorHex : req.kbColorHex, kbR, kbG, kbB);
-    const int kbBri = kbOn ? (req.syncKbWithMotherboard ? req.mbBrightness : req.kbBrightness) : 0;
-    const int kbSpd = req.syncKbWithMotherboard
-                          ? std::clamp(1 + (std::clamp(req.mbSpeed, 1, 6) - 1) * 4 / 5, 1, 5)
-                          : std::clamp(req.kbSpeed, 1, 5);
+    const auto keyboard = ByKeyboardClient::Lighting::FromRequest(req);
 
     // Pure keyboard update: skip IT5701 and SMBus completely.
     if (!req.touchMb && !req.touchRam && req.touchKb) {
         res.kbAttempted = true;
-        res.kbOk = _keyboard.ApplyLighting(kbOn, kbMode, kbR, kbG, kbB, kbBri, kbSpd, res.kbError, kbCancel);
+        res.kbOk = _keyboard.ApplyLighting(keyboard, req.saveKeyboardFlash, res.kbError, kbCancel);
         return res;
     }
 
@@ -142,20 +126,18 @@ LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req, ByKey
 
     struct KbLightTask {
         ByKeyboardClient* ctrl;
-        bool enabled;
-        std::string mode;
-        uint8_t r, g, b;
-        int bri, spd;
+        const ByKeyboardClient::Lighting* light;
+        bool save;
         ByKeyboardClient::CancelToken cancel;
         bool attempted = false;
         bool ok = false;
         std::string err;
-    } kbTask{ &_keyboard, kbOn, kbMode, kbR, kbG, kbB, kbBri, kbSpd, kbCancel, false, false, {} };
+    } kbTask{ &_keyboard, &keyboard, req.saveKeyboardFlash, kbCancel, false, false, {} };
 
     auto kbProc = [](LPVOID p) -> DWORD WINAPI {
         auto* t = static_cast<KbLightTask*>(p);
         std::string err;
-        t->ok = t->ctrl->ApplyLighting(t->enabled, t->mode, t->r, t->g, t->b, t->bri, t->spd, err, t->cancel);
+        t->ok = t->ctrl->ApplyLighting(*t->light, t->save, err, t->cancel);
         if (t->ok || err != "键盘未连接") {
             t->attempted = true;
             t->err = std::move(err);
@@ -227,9 +209,13 @@ LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req, ByKey
         }
     }
 
-    if (hKbThread) {
-        WaitForSingleObject(hKbThread, INFINITE);
-        CloseHandle(hKbThread);
+    if (wantKb) {
+        if (hKbThread) {
+            WaitForSingleObject(hKbThread, INFINITE);
+            CloseHandle(hKbThread);
+        } else {
+            kbProc(&kbTask);
+        }
         res.kbAttempted = kbTask.attempted;
         res.kbOk = kbTask.ok;
         res.kbError = std::move(kbTask.err);

@@ -281,6 +281,7 @@ struct LightingRequest {
     bool lightsEnabled = true;
     bool syncRamWithMotherboard = true;
     bool saveMotherboardFlash = false;
+    bool saveKeyboardFlash = false; // keyboard page only, independent of the board Save button
     std::string mbMode = "Static";
     std::string mbColorHex = "#DCEEFF";
     int mbBrightness = 85;
@@ -473,5 +474,6 @@ constexpr UINT WM_APP_RESTART_ELEVATED = WM_APP + 14;
 constexpr UINT WM_APP_MOUSE_POLL_DONE = WM_APP + 15;
 constexpr UINT WM_APP_RELOAD_LIGHTING = WM_APP + 16;
 constexpr UINT WM_APP_COMMIT_KB_LIGHT = WM_APP + 17;
+constexpr UINT WM_APP_KB_LIVE = WM_APP + 18; // bounded RGB/effect data only, never a write request
 
 } // namespace checore

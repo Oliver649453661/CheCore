@@ -19,7 +19,7 @@ inline constexpr float kFanListY = 262, kRamY = 354;
 
 inline constexpr UINT_PTR kTimerAnim = 201, kTimerMbPoll = 202, kTimerMousePoll = 203, kTimerCaret = 204,
                           kTimerHoverTip = 205, kTimerIdleTrim = 206, kTimerDeepHibernate = 207,
-                          kTimerKbCommit = 208, kTimerKbKeepalive = 209;
+                          kTimerKbCommit = 208;
 inline constexpr UINT WM_APP_UI_CALLBACK = WM_APP + 50, WM_APP_PAINT_PANEL = WM_APP + 51;
 
 inline constexpr const char* kSwatchHexes[] = {"#DCEEFF", "#FFFFFF", "#38BDF8", "#2563EB",

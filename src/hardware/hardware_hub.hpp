@@ -38,9 +38,6 @@ public:
 
     bool SetKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, int debounceLevel,
                              std::string& err);
-    bool PreviewKeyboardLighting(bool enabled, uint8_t r, uint8_t g, uint8_t b, int brightnessPercent,
-                                 ByKeyboardClient::CancelToken cancel = {});
-    bool KeepAliveKeyboardRam();
     LightingApplyResult ApplyLighting(const LightingRequest& req, ByKeyboardClient::CancelToken kbCancel = {});
     bool ApplyFanProfile(const std::string& profileName, const FanChannelConfig customChannels[6], std::string& err);
     bool SetSingleFanManual(int channelIndex, int percent, std::string& err);
