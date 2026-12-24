@@ -8,7 +8,7 @@ using namespace panel;
 void D2dPanelApp::ClosePanel(bool lostFocus) {
     if (_closing || !_hwnd) return;
     _closing = true;
-    FlushPendingKbCommit();
+    HandOffKbCommitToDaemon();
     _shm.SetPanelClosedTick(lostFocus ? GetTickCount64() : 0);
     DestroyWindow(_hwnd);
 }
@@ -297,6 +297,18 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             FlushPendingKbCommit();
             return 0;
         }
+        if (wp == kTimerKbKeepalive) {
+            if (_kbCommitPending && !_closing && !_demo && _mbQSignal.Valid()) {
+                {
+                    std::lock_guard<std::mutex> lk(_mbQMutex);
+                    _hasCoalescedKbKeepalive = true;
+                }
+                SetEvent(_mbQSignal.Get());
+            } else {
+                KillTimer(_hwnd, kTimerKbKeepalive);
+            }
+            return 0;
+        }
         if (wp == kTimerIdleTrim) {
             KillTimer(_hwnd, kTimerIdleTrim);
             if (!_selectionAnimating && _draggingSlider == CID_NONE && !_closing) {
@@ -324,6 +336,7 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         KillTimer(hw, kTimerIdleTrim);
         KillTimer(hw, kTimerDeepHibernate);
         KillTimer(hw, kTimerKbCommit);
+        KillTimer(hw, kTimerKbKeepalive);
         {
             std::lock_guard<std::mutex> lk(_uiSyncLock);
             _hwnd = nullptr;
@@ -347,6 +360,13 @@ int D2dPanelApp::RunInteractive() {
     }
     _shm.OpenOrCreate(false);
     if (!_shm.ReadIntoSnapshot(_snap)) _snap.isAdmin = IsAdministrator();
+    {
+        const bool kbOn = _config.lightsEnabled && _config.kbEnabled;
+        const std::string& fbHex = _config.syncKbWithMotherboard ? _config.mbColorHex : _config.kbColorHex;
+        const int fbBri = kbOn ? (_config.syncKbWithMotherboard ? _config.mbBrightness : _config.kbBrightness) : 0;
+        const std::string& fbMode = _config.syncKbWithMotherboard ? _config.mbMode : _config.kbMode;
+        _hub.SeedKeyboardSnapshot(_snap.keyboard, fbHex, fbBri, fbMode);
+    }
     bool autoStartCached = false;
     {
         SharedSnapshotShm cur = {};

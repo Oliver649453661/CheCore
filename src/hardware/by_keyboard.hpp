@@ -63,15 +63,24 @@ public:
                                    int brightnessPercent, int speed1to5, bool& paletteChanged);
 
     static bool IsWiredDevicePresent();
+    void SeedFromSnapshot(const KeyboardSnapshot& snap, const std::string& fallbackHex = {},
+                          int fallbackBrightness = 0, const std::string& fallbackMode = {});
     KeyboardSnapshot ReadSnapshot(bool forceRescan = false, bool respectUserIdle = false);
     bool LastKnownSnapshot(KeyboardSnapshot& out) const;
     bool PreviewLighting(bool enabled, uint8_t r, uint8_t g, uint8_t b, int brightnessPercent,
                          CancelToken cancel = {});
+    bool KeepAliveRam();
     bool ApplyLighting(bool enabled, const std::string& modeName, uint8_t r, uint8_t g, uint8_t b,
                        int brightnessPercent, int speed1to5, std::string& err, CancelToken cancel = {});
     bool ApplySettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, int debounceLevel,
                        std::string& err);
     bool FlashLowBatteryAlert();
+
+    struct UnlockWindow {
+        DWORD holdStartMs;
+        DWORD holdEndMs;
+    };
+    static UnlockWindow ComputeUnlockWindow(bool isWired, bool wasRamActive);
 
 private:
     struct HidSession {
@@ -85,6 +94,11 @@ private:
     bool AcquireSession(bool forceRescan, HidSession& out, bool& receiverFound);
     bool EnsureWirelessB87Locked(HANDLE h, std::string& err);
     void SyncTransportCache(bool isWired);
+    void LoadSharedCacheLocked(bool isWired);
+    void SaveSharedCacheLocked(bool isWired);
+    uint32_t BumpSharedEpoch();
+    bool IsEpochCancelled(uint32_t myEpoch, CancelToken cancel) const;
+    bool IsFirmwareRamModeWarmLocked() const;
     void StoreLastSnapshot(const KeyboardSnapshot& snap);
     KeyboardSnapshot BuildAndStoreSnapshot(bool isWired, std::span<const uint8_t> cfg);
     bool QueryIdentityLocked(HANDLE h, KeyboardIdentity& out);
@@ -97,7 +111,9 @@ private:
     bool SendPerKeyRamLocked(HANDLE h, bool isWired, uint8_t r, uint8_t g, uint8_t b,
                              std::span<const uint8_t> ledIndices);
     bool FadeSolidRamLocked(HANDLE h, bool isWired, uint8_t sr, uint8_t sg, uint8_t sb, uint8_t er, uint8_t eg,
-                            uint8_t eb, int steps, int stepMs, CancelToken cancel = {});
+                            uint8_t eb, int steps, int stepMs, CancelToken cancel, uint32_t myEpoch);
+    bool CatchUnlockAndFadeInLocked(HANDLE h, bool isWired, ULONGLONG tWriteDone, bool wasRamActive, uint8_t tr,
+                                    uint8_t tg, uint8_t tb, CancelToken cancel, uint32_t myEpoch);
     void ResolveStartRgb(uint8_t& r, uint8_t& g, uint8_t& b,
                          std::span<const uint8_t> liveCfg = {}, std::span<const uint8_t> livePal = {}) const;
     static void WaitKeysQuiet(DWORD maxWaitMs);
@@ -121,7 +137,9 @@ private:
     bool _hasCachedPal = false;
 
     std::array<uint8_t, 3> _ramRgb{0, 0, 0};
+    bool _hasVisualRgb = false;
     bool _ramActive = false;
+    ULONGLONG _lastRamTxTick = 0;
 };
 
 } // namespace checore

@@ -121,6 +121,28 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         cancelGen.store(8);
         REQUIRE((ByKeyboardClient::CancelToken{&cancelGen, 7}).Cancelled());
 
+        // Hardware LED lockout unlock-catch windows (verified against SH68F90 200ms/600ms/3000ms timers)
+        const auto wiredClean = ByKeyboardClient::ComputeUnlockWindow(true, false);
+        const auto rfClean = ByKeyboardClient::ComputeUnlockWindow(false, false);
+        const auto wiredWarm = ByKeyboardClient::ComputeUnlockWindow(true, true);
+        const auto rfWarm = ByKeyboardClient::ComputeUnlockWindow(false, true);
+        REQUIRE(wiredClean.holdStartMs < 200 && wiredClean.holdEndMs > 200);
+        REQUIRE(rfClean.holdStartMs < 600 && rfClean.holdEndMs > 600);
+        REQUIRE(wiredWarm.holdStartMs < 3000 && wiredWarm.holdEndMs > 3000);
+        REQUIRE(rfWarm.holdStartMs == wiredWarm.holdStartMs && rfWarm.holdEndMs == wiredWarm.holdEndMs);
+
+        // SeedFromSnapshot hydrates fresh ephemeral panel instances without touching USB HID
+        ByKeyboardClient seededClient;
+        KeyboardSnapshot seedSnap;
+        seedSnap.connected = true;
+        seedSnap.hasLighting = true;
+        seedSnap.effectId = 1;
+        seedSnap.brightness = 4;
+        seedSnap.activeColorHex = "#EF4444";
+        seededClient.SeedFromSnapshot(seedSnap, "#EF4444", 100, "Static");
+        KeyboardSnapshot readBackSeed;
+        REQUIRE(seededClient.LastKnownSnapshot(readBackSeed) && readBackSeed.activeColorHex == "#EF4444");
+
         // Volatile RAM solid & per-key packet encoding (0x88 sub=2 / sub=1)
         auto ramSolid = ByKeyboardClient::BuildRamSolidPacket(0x38, 0xBD, 0xF8);
         REQUIRE(ramSolid[0] == 0x13 && ramSolid[1] == 0x88 && ramSolid[2] == 1 && ramSolid[3] == 0 &&

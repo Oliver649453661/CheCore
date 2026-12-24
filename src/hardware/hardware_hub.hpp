@@ -25,6 +25,8 @@ public:
 
     MouseSnapshot ReadMouseSnapshot(bool forceRescan = false);
     KeyboardSnapshot ReadKeyboardSnapshot(bool forceRescan = false, bool respectUserIdle = false);
+    void SeedKeyboardSnapshot(const KeyboardSnapshot& snap, const std::string& fallbackHex = {},
+                              int fallbackBrightness = 0, const std::string& fallbackMode = {});
     bool GetLastKeyboardSnapshot(KeyboardSnapshot& out) const { return _keyboard.LastKnownSnapshot(out); }
     SystemSnapshot ReadMotherboardSnapshot(bool forceRescan = false);
     SystemSnapshot ReadFullSnapshot(bool forceRescan = false);
@@ -38,6 +40,7 @@ public:
                              std::string& err);
     bool PreviewKeyboardLighting(bool enabled, uint8_t r, uint8_t g, uint8_t b, int brightnessPercent,
                                  ByKeyboardClient::CancelToken cancel = {});
+    bool KeepAliveKeyboardRam();
     LightingApplyResult ApplyLighting(const LightingRequest& req, ByKeyboardClient::CancelToken kbCancel = {});
     bool ApplyFanProfile(const std::string& profileName, const FanChannelConfig customChannels[6], std::string& err);
     bool SetSingleFanManual(int channelIndex, int percent, std::string& err);

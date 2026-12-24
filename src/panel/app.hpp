@@ -418,9 +418,11 @@ private:
     std::string _coalescedLightLabel;
     bool _hasCoalescedKbPreview = false;
     KbRamPreviewReq _coalescedKbPreview{};
+    bool _hasCoalescedKbKeepalive = false;
     bool _kbCommitPending = false;
     std::string _kbCommitLabel;
     std::atomic<uint64_t> _lightWriteGen{0};
+    std::atomic<uint64_t> _kbLightGen{0};
     std::atomic<bool> _mbRefreshPending{false};
     std::atomic<bool> _mbForceRescan{false};
     std::atomic<uint64_t> _mbWriteGen{0};
@@ -517,12 +519,14 @@ private:
 
     // Hardware dispatches
     void QueueConfigSave();
-    void SendLighting(const LightingRequest& request, const std::string& label, uint64_t gen);
+    void SendLighting(const LightingRequest& request, const std::string& label, uint64_t gen, uint64_t kbGen);
     void DispatchLighting(bool saveFlash, const std::string& okLabel, bool touchMb = true, bool touchRam = true,
                           bool touchKb = true);
+    bool CanKbLivePreview(bool syncedPath) const;
     void QueueKbRamPreview(bool enabled, const std::string& hex, int brightnessPercent);
     void ScheduleKbCommit(const std::string& okLabel);
     void FlushPendingKbCommit();
+    void HandOffKbCommitToDaemon();
     void ApplyKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, int debounceLevel,
                                const std::string& label);
     void DispatchFanProfile(const std::string& profId, const std::string& label);

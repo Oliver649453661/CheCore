@@ -97,10 +97,12 @@ void D2dPanelApp::MbWorkerLoop() {
         std::optional<AppConfig> configToSave;
         bool hasLight = false;
         uint64_t lightGen = 0;
+        uint64_t kbLightGen = 0;
         LightingRequest lReq;
         std::string lLabel;
         bool hasKbPreview = false;
         KbRamPreviewReq kbPreview{};
+        bool hasKbKeepalive = false;
         bool doRefresh = false, force = false;
         uint64_t genBefore = 0;
         bool stopping = (WaitForSingleObject(_stopWorkersEvent.Get(), 0) == WAIT_OBJECT_0);
@@ -115,12 +117,17 @@ void D2dPanelApp::MbWorkerLoop() {
                 hasKbPreview = true;
                 kbPreview = _coalescedKbPreview;
                 _hasCoalescedKbPreview = false;
+                _hasCoalescedKbKeepalive = false;
             } else if (_hasCoalescedLight) {
                 hasLight = true;
                 lightGen = _lightWriteGen.load();
+                kbLightGen = _kbLightGen.load();
                 lReq = std::move(_coalescedLightReq);
                 lLabel = _coalescedLightLabel;
                 _hasCoalescedLight = false;
+            } else if (!stopping && _hasCoalescedKbKeepalive) {
+                hasKbKeepalive = true;
+                _hasCoalescedKbKeepalive = false;
             } else if (!stopping && _mbRefreshPending.exchange(false)) {
                 doRefresh = true;
                 genBefore = _mbWriteGen.load();
@@ -128,7 +135,7 @@ void D2dPanelApp::MbWorkerLoop() {
             }
         }
 
-        if (!configToSave && !action && !hasKbPreview && !hasLight && !doRefresh) {
+        if (!configToSave && !action && !hasKbPreview && !hasLight && !hasKbKeepalive && !doRefresh) {
             if (stopping) break;
             WaitForMultipleObjects(2, waits, FALSE, INFINITE);
             continue;
@@ -146,9 +153,11 @@ void D2dPanelApp::MbWorkerLoop() {
             action();
         } else if (hasKbPreview) {
             _hub.PreviewKeyboardLighting(kbPreview.enabled, kbPreview.r, kbPreview.g, kbPreview.b, kbPreview.brightness,
-                                         {&_lightWriteGen, kbPreview.gen});
+                                         {&_kbLightGen, kbPreview.gen});
         } else if (hasLight) {
-            SendLighting(lReq, lLabel, lightGen);
+            SendLighting(lReq, lLabel, lightGen, kbLightGen);
+        } else if (hasKbKeepalive) {
+            _hub.KeepAliveKeyboardRam();
         } else if (doRefresh) {
             SystemSnapshot mb = _hub.ReadMotherboardSnapshot(force);
             if (_mbWriteGen.load() != genBefore) {
@@ -355,11 +364,12 @@ void D2dPanelApp::QueueConfigSave() {
     SetEvent(_mbQSignal.Get());
 }
 
-void D2dPanelApp::SendLighting(const LightingRequest& req, const std::string& label, uint64_t gen) {
+void D2dPanelApp::SendLighting(const LightingRequest& req, const std::string& label, uint64_t gen, uint64_t kbGen) {
     const ByKeyboardClient::CancelToken cancel =
-        req.saveMotherboardFlash ? ByKeyboardClient::CancelToken{} : ByKeyboardClient::CancelToken{&_lightWriteGen, gen};
+        req.saveMotherboardFlash ? ByKeyboardClient::CancelToken{} : ByKeyboardClient::CancelToken{&_kbLightGen, kbGen};
     auto res = _hub.ApplyLighting(req, cancel);
     if (!req.saveMotherboardFlash && _lightWriteGen.load() != gen) return;
+    if (!req.saveMotherboardFlash && req.touchKb && _kbLightGen.load() != kbGen) return;
     KeyboardSnapshot freshKb;
     bool hasFreshKb = false;
     if (res.kbAttempted && res.kbOk && _hub.GetLastKeyboardSnapshot(freshKb)) {
@@ -398,7 +408,10 @@ void D2dPanelApp::DispatchLighting(bool saveFlash, const std::string& okLabel, b
     if (touchKb) {
         _kbCommitPending = false;
         _kbCommitLabel.clear();
-        if (_hwnd) KillTimer(_hwnd, kTimerKbCommit);
+        if (_hwnd) {
+            KillTimer(_hwnd, kTimerKbCommit);
+            KillTimer(_hwnd, kTimerKbKeepalive);
+        }
         ++_kbWriteGen;
     }
     SetStatus(saveFlash ? "正在写入闪存…" : "正在应用灯效…", 0);
@@ -406,12 +419,16 @@ void D2dPanelApp::DispatchLighting(bool saveFlash, const std::string& okLabel, b
     {
         std::lock_guard<std::mutex> lk(_mbQMutex);
         const auto gen = ++_lightWriteGen;
-        if (touchKb) _hasCoalescedKbPreview = false;
+        const auto kbGen = touchKb ? ++_kbLightGen : _kbLightGen.load();
+        if (touchKb) {
+            _hasCoalescedKbPreview = false;
+            _hasCoalescedKbKeepalive = false;
+        }
         if (saveFlash) {
             // An explicit flash request is a queue barrier. A later slider event
             // may replace an ordinary preview, never the user's confirmed color.
             _hasCoalescedLight = false;
-            _mbQ.push([this, req = std::move(req), okLabel, gen] { SendLighting(req, okLabel, gen); });
+            _mbQ.push([this, req = std::move(req), okLabel, gen, kbGen] { SendLighting(req, okLabel, gen, kbGen); });
         } else {
             // Preserve any pending bus target when coalescing rapid edits across zones.
             if (_hasCoalescedLight) {
@@ -427,15 +444,24 @@ void D2dPanelApp::DispatchLighting(bool saveFlash, const std::string& okLabel, b
     SetEvent(_mbQSignal.Get());
 }
 
+bool D2dPanelApp::CanKbLivePreview(bool syncedPath) const {
+    if (_demo || !_hwnd || !_snap.keyboard.connected || _snap.keyboard.isBluetooth) return false;
+    if (!_config.lightsEnabled || !_config.kbEnabled) return false;
+    if (syncedPath && !_config.syncKbWithMotherboard) return false;
+    const std::string& mode = _config.syncKbWithMotherboard ? _config.mbMode : _config.kbMode;
+    return _stricmp(mode.c_str(), "Static") == 0;
+}
+
 void D2dPanelApp::QueueKbRamPreview(bool enabled, const std::string& hex, int brightnessPercent) {
     if (_demo || !_mbQSignal.Valid()) return;
     uint8_t r = 255, g = 255, b = 255;
     AppConfig::ParseHexRgb(hex, r, g, b);
     {
         std::lock_guard<std::mutex> lk(_mbQMutex);
-        const uint64_t gen = ++_lightWriteGen;
+        const uint64_t gen = ++_kbLightGen;
         _coalescedKbPreview = {enabled, r, g, b, brightnessPercent, gen};
         _hasCoalescedKbPreview = true;
+        _hasCoalescedKbKeepalive = false;
     }
     SetEvent(_mbQSignal.Get());
 }
@@ -444,15 +470,54 @@ void D2dPanelApp::ScheduleKbCommit(const std::string& okLabel) {
     if (_demo) return;
     _kbCommitPending = true;
     _kbCommitLabel = okLabel;
-    if (_hwnd) SetTimer(_hwnd, kTimerKbCommit, 650, nullptr);
+    if (_hwnd) {
+        SetTimer(_hwnd, kTimerKbCommit, 8000, nullptr);
+        SetTimer(_hwnd, kTimerKbKeepalive, 900, nullptr);
+    }
 }
 
 void D2dPanelApp::FlushPendingKbCommit() {
-    if (_hwnd) KillTimer(_hwnd, kTimerKbCommit);
+    if (_hwnd) {
+        KillTimer(_hwnd, kTimerKbCommit);
+        KillTimer(_hwnd, kTimerKbKeepalive);
+    }
     if (!_kbCommitPending) return;
     std::string label = std::move(_kbCommitLabel);
     _kbCommitPending = false;
     _kbCommitLabel.clear();
+    DispatchLighting(false, label.empty() ? "键盘灯效已应用" : label, false, false, true);
+}
+
+void D2dPanelApp::HandOffKbCommitToDaemon() {
+    if (_hwnd) {
+        KillTimer(_hwnd, kTimerKbCommit);
+        KillTimer(_hwnd, kTimerKbKeepalive);
+    }
+    if (!_kbCommitPending) return;
+    std::string label = std::move(_kbCommitLabel);
+    _kbCommitPending = false;
+    _kbCommitLabel.clear();
+
+    {
+        std::lock_guard<std::mutex> lk(_mbQMutex);
+        _hasCoalescedKbPreview = false;
+        _hasCoalescedKbKeepalive = false;
+        _pendingConfig.reset();
+    }
+    _config.Normalize();
+    std::string saveErr;
+    _config.Save(saveErr);
+
+    if (!_closeRequestedByExit && !_closeRequestedByElevate) {
+        SharedSnapshotShm cur = {};
+        if (_shm.ReadCopy(cur)) {
+            HWND dh = reinterpret_cast<HWND>((uintptr_t)cur.daemonHwnd);
+            if (dh && IsWindow(dh)) {
+                PostMessageW(dh, WM_APP_COMMIT_KB_LIGHT, 0, 0);
+                return;
+            }
+        }
+    }
     DispatchLighting(false, label.empty() ? "键盘灯效已应用" : label, false, false, true);
 }
 
@@ -590,8 +655,14 @@ void D2dPanelApp::ApplyTypedHex() {
     _hexEditText = norm;
     QueueConfigSave();
     RequestPaint();
-    DispatchLighting(false, norm, true, wasOff || _config.syncRamWithMotherboard,
-                     wasOff || _config.syncKbWithMotherboard);
+    if (!wasOff && CanKbLivePreview(true)) {
+        DispatchLighting(false, norm, true, _config.syncRamWithMotherboard, false);
+        QueueKbRamPreview(true, _config.mbColorHex, _config.mbBrightness);
+        ScheduleKbCommit(norm);
+    } else {
+        DispatchLighting(false, norm, true, wasOff || _config.syncRamWithMotherboard,
+                         wasOff || _config.syncKbWithMotherboard);
+    }
 }
 
 int D2dPanelApp::FindDpiPresetSlot(int dpi) const {

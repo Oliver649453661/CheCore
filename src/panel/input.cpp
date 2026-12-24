@@ -100,7 +100,9 @@ void D2dPanelApp::CancelDrag() {
     }
     _pressedId = _draggingSlider = _sliderAnimId = CID_NONE;
     SyncLiveSlidersFromState();
-    if (!_demo && (wasSlider == CID_KB_BRI_SLIDER || wasSlider == CID_LIGHT_KB_BRI_SLIDER) &&
+    if (!_demo &&
+        (wasSlider == CID_KB_BRI_SLIDER || wasSlider == CID_LIGHT_KB_BRI_SLIDER ||
+         (wasSlider == CID_LIGHT_BRI_SLIDER && _config.syncKbWithMotherboard)) &&
         _snap.keyboard.connected && !_snap.keyboard.isBluetooth) {
         const std::string& hex = _config.syncKbWithMotherboard ? _config.mbColorHex : _config.kbColorHex;
         const int bri = _config.syncKbWithMotherboard ? _config.mbBrightness : _config.kbBrightness;
@@ -127,14 +129,26 @@ void D2dPanelApp::UpdateSliderFromMouse(float dipX, bool commit) {
     }
     if (_draggingSlider == CID_LIGHT_BRI_SLIDER) {
         update(_liveBri, ((int)std::lround(ratio * 100.0f / 5.0f)) * 5);
+        if (!commit && changed && !_demo && _config.syncKbWithMotherboard && _config.lightsEnabled &&
+            _config.kbEnabled && _snap.keyboard.connected && !_snap.keyboard.isBluetooth) {
+            const bool canSolidPreview = _stricmp(_config.mbMode.c_str(), "ColorCycle") != 0 &&
+                                         _stricmp(_config.mbMode.c_str(), "Wave") != 0;
+            if (canSolidPreview) QueueKbRamPreview(_liveBri > 0, _config.mbColorHex, _liveBri);
+        }
         if (commit) {
             const bool masterChanged = (_liveBri > 0) != _config.lightsEnabled;
             _config.mbBrightness = _liveBri;
             SetMasterLighting(_liveBri > 0);
             QueueConfigSave();
-            DispatchLighting(false, "亮度 " + std::to_string(_liveBri) + "%", true,
-                             masterChanged || _config.syncRamWithMotherboard,
-                             masterChanged || _config.syncKbWithMotherboard);
+            const std::string lbl = "亮度 " + std::to_string(_liveBri) + "%";
+            if (!masterChanged && _liveBri > 0 && CanKbLivePreview(true)) {
+                DispatchLighting(false, lbl, true, _config.syncRamWithMotherboard, false);
+                QueueKbRamPreview(true, _config.mbColorHex, _liveBri);
+                ScheduleKbCommit(lbl);
+            } else {
+                DispatchLighting(false, lbl, true, masterChanged || _config.syncRamWithMotherboard,
+                                 masterChanged || _config.syncKbWithMotherboard);
+            }
         }
     } else if (_draggingSlider == CID_RAM_BRI_SLIDER) {
         update(_liveRamBri, int(std::lround(ratio * 20)) * 5);
@@ -163,7 +177,14 @@ void D2dPanelApp::UpdateSliderFromMouse(float dipX, bool commit) {
             _config.kbEnabled = _liveKbBri > 0;
             _config.kbBrightness = _liveKbBri;
             QueueConfigSave();
-            DispatchLighting(false, "键盘亮度 " + std::to_string(_liveKbBri) + "%", needMaster, needMaster, true);
+            const std::string lbl = "键盘亮度 " + std::to_string(_liveKbBri) + "%";
+            if (!needMaster && _liveKbBri > 0 && CanKbLivePreview(false)) {
+                SetStatus(lbl, 1);
+                QueueKbRamPreview(true, _config.kbColorHex, _liveKbBri);
+                ScheduleKbCommit(lbl);
+            } else {
+                DispatchLighting(false, lbl, needMaster, needMaster, true);
+            }
         }
     } else if (_draggingSlider == CID_KB_SPD_SLIDER) {
         update(_liveKbSpd, 1 + int(std::lround(ratio * 4.0f)));
@@ -264,8 +285,15 @@ void D2dPanelApp::HandleClick(ControlId id) {
         _config.mbColorHex = kSwatchHexes[idx];
         _hexEditText = _config.mbColorHex;
         QueueConfigSave();
-        DispatchLighting(false, std::string(kSwatchNamesU8[idx]), true, wasOff || _config.syncRamWithMotherboard,
-                         wasOff || _config.syncKbWithMotherboard);
+        const std::string lbl(kSwatchNamesU8[idx]);
+        if (!wasOff && CanKbLivePreview(true)) {
+            DispatchLighting(false, lbl, true, _config.syncRamWithMotherboard, false);
+            QueueKbRamPreview(true, _config.mbColorHex, _config.mbBrightness);
+            ScheduleKbCommit(lbl);
+        } else {
+            DispatchLighting(false, lbl, true, wasOff || _config.syncRamWithMotherboard,
+                             wasOff || _config.syncKbWithMotherboard);
+        }
     } else if (id == CID_LIGHT_HEX_INPUT) {
         FocusInput(id);
     } else if (id == CID_LIGHT_HEX_APPLY) {
@@ -344,8 +372,7 @@ void D2dPanelApp::HandleClick(ControlId id) {
         _config.kbColorHex = kSwatchHexes[idx];
         QueueConfigSave();
         const std::string lbl = "键盘: " + std::string(kSwatchNamesU8[idx]);
-        if (!_demo && _hwnd && !needMaster && _snap.keyboard.connected && !_snap.keyboard.isBluetooth &&
-            _stricmp(_config.kbMode.c_str(), "Static") == 0) {
+        if (!needMaster && CanKbLivePreview(false)) {
             SetStatus(lbl, 1);
             QueueKbRamPreview(true, _config.kbColorHex, _config.kbBrightness);
             ScheduleKbCommit(lbl);

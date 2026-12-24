@@ -2,6 +2,7 @@
 #include "tray/icon.hpp"
 #include "core/theme.hpp"
 #include <shellapi.h>
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 
@@ -457,6 +458,38 @@ LRESULT TrayDaemon::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
+        case WM_APP_COMMIT_KB_LIGHT: {
+            _config = AppConfig::Load();
+            if (_mouseQSignal.Valid()) {
+                {
+                    std::lock_guard<std::mutex> lk(_mouseQMutex);
+                    _mouseQ.push([this]() {
+                        const AppConfig cfg = AppConfig::Load();
+                        const bool kbOn = cfg.lightsEnabled && cfg.kbEnabled;
+                        const std::string kbMode =
+                            kbOn ? (cfg.syncKbWithMotherboard ? cfg.mbMode : cfg.kbMode) : "Off";
+                        uint8_t r = 255, g = 255, b = 255;
+                        AppConfig::ParseHexRgb(cfg.syncKbWithMotherboard ? cfg.mbColorHex : cfg.kbColorHex, r, g, b);
+                        const int kbBri = kbOn ? (cfg.syncKbWithMotherboard ? cfg.mbBrightness : cfg.kbBrightness) : 0;
+                        const int kbSpd = cfg.syncKbWithMotherboard
+                                              ? std::clamp(1 + (std::clamp(cfg.mbSpeed, 1, 6) - 1) * 4 / 5, 1, 5)
+                                              : std::clamp(cfg.kbSpeed, 1, 5);
+                        std::string err;
+                        if (_keyboard.ApplyLighting(kbOn, kbMode, r, g, b, kbBri, kbSpd, err)) {
+                            KeyboardSnapshot kb;
+                            if (_keyboard.LastKnownSnapshot(kb)) {
+                                _shm.WriteKeyboard(kb);
+                                if (_hwnd) PostMessageW(_hwnd, WM_APP_SYNC_FROM_PANEL, 1, 0);
+                            }
+                        }
+                    });
+                }
+                SetEvent(_mouseQSignal.Get());
+            }
+            UpdateTrayIconAndTip(false);
+            return 0;
+        }
+
         case WM_APP_RESTART_ELEVATED: {
             std::wstring exe = GetExePath();
             wchar_t args[96];
@@ -587,6 +620,7 @@ int TrayDaemon::Run() {
             constexpr DWORD kAllow = 1; // MSGFLT_ALLOW
             pFilter(_hwnd, WM_APP_TRAY, kAllow, nullptr);
             pFilter(_hwnd, WM_APP_SYNC_FROM_PANEL, kAllow, nullptr);
+            pFilter(_hwnd, WM_APP_COMMIT_KB_LIGHT, kAllow, nullptr);
             if (_msgTaskbarCreated != 0) pFilter(_hwnd, _msgTaskbarCreated, kAllow, nullptr);
         }
     }

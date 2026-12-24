@@ -13,6 +13,11 @@ KeyboardSnapshot HardwareHub::ReadKeyboardSnapshot(bool forceRescan, bool respec
     return _keyboard.ReadSnapshot(forceRescan, respectUserIdle);
 }
 
+void HardwareHub::SeedKeyboardSnapshot(const KeyboardSnapshot& snap, const std::string& fallbackHex,
+                                       int fallbackBrightness, const std::string& fallbackMode) {
+    _keyboard.SeedFromSnapshot(snap, fallbackHex, fallbackBrightness, fallbackMode);
+}
+
 SystemSnapshot HardwareHub::ReadMotherboardSnapshot(bool forceRescan) {
     SystemSnapshot snap;
     snap.isAdmin = IsAdministrator();
@@ -106,6 +111,10 @@ bool HardwareHub::SetKeyboardSettings(int sleepMinutes, bool knobLightingMode, b
 bool HardwareHub::PreviewKeyboardLighting(bool enabled, uint8_t r, uint8_t g, uint8_t b, int brightnessPercent,
                                           ByKeyboardClient::CancelToken cancel) {
     return _keyboard.PreviewLighting(enabled, r, g, b, brightnessPercent, cancel);
+}
+
+bool HardwareHub::KeepAliveKeyboardRam() {
+    return _keyboard.KeepAliveRam();
 }
 
 LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req, ByKeyboardClient::CancelToken kbCancel) {
