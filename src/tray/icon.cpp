@@ -47,6 +47,11 @@ void RasterizeBattery(uint32_t* out, int size, const MouseSnapshot& mouse, int l
     const float step = 24.0f / size;
     constexpr int samples = 4, count = samples * samples;
     for (int row = 0; row < size; ++row) {
+        const float rowY0 = row * step;
+        if (rowY0 + step < 4.0f || rowY0 > 20.0f) {
+            std::fill_n(out + row * size, size, 0u);
+            continue;
+        }
         for (int col = 0; col < size; ++col) {
             unsigned red = 0, green = 0, blue = 0, alpha = 0;
             for (int j = 0; j < samples; ++j) {

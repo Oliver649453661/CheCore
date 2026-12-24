@@ -204,6 +204,7 @@ void SnapshotShmClient::WriteKeyboard(const KeyboardSnapshot& kb) {
     _view->kbColorSlot = kb.colorSlot;
     _view->kbSleepMinutes = kb.sleepMinutes;
     _view->kbOsMode = kb.osMode;
+    _view->kbDebounceLevel = kb.debounceLevel;
     std::snprintf(_view->kbName, sizeof(_view->kbName), "%s", kb.deviceName.c_str());
     std::snprintf(_view->kbColorHex, sizeof(_view->kbColorHex), "%s", kb.activeColorHex.c_str());
     std::snprintf(_view->kbFwVer, sizeof(_view->kbFwVer), "%s", kb.identity.firmwareVersion.c_str());
@@ -306,6 +307,7 @@ void SnapshotShmClient::DecodeKeyboard(const SharedSnapshotShm& c, KeyboardSnaps
     kb.colorSlot = c.kbColorSlot;
     kb.sleepMinutes = c.kbSleepMinutes;
     kb.osMode = c.kbOsMode;
+    kb.debounceLevel = (c.kbDebounceLevel >= 1 && c.kbDebounceLevel <= 8) ? c.kbDebounceLevel : 4;
     kb.deviceName.assign(c.kbName, strnlen(c.kbName, sizeof(c.kbName)));
     if (kb.deviceName.empty()) kb.deviceName = "未检测到兼容键盘";
     kb.activeColorHex.assign(c.kbColorHex, strnlen(c.kbColorHex, sizeof(c.kbColorHex)));

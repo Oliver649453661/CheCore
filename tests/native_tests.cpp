@@ -104,12 +104,37 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         REQUIRE(!ByKeyboardClient::IsEffectSupported(6) && !ByKeyboardClient::IsEffectSupported(9) &&
                 !ByKeyboardClient::IsEffectSupported(14) && !ByKeyboardClient::IsEffectSupported(18));
         REQUIRE(ByKeyboardClient::IsEffectSupported(1) && ByKeyboardClient::IsEffectSupported(2) &&
-                ByKeyboardClient::IsEffectSupported(3) && ByKeyboardClient::IsEffectSupported(8) &&
-                ByKeyboardClient::IsEffectSupported(11) && ByKeyboardClient::IsEffectSupported(12));
+                ByKeyboardClient::IsEffectSupported(3) && ByKeyboardClient::IsEffectSupported(7) &&
+                ByKeyboardClient::IsEffectSupported(8) && ByKeyboardClient::IsEffectSupported(11) &&
+                ByKeyboardClient::IsEffectSupported(12));
         REQUIRE(ByKeyboardClient::ParseModeToEffectId("Wave") == 11 &&
+                ByKeyboardClient::ParseModeToEffectId("Ripple") == 7 &&
+                ByKeyboardClient::ParseModeToEffectId("Twinkle") == 8 &&
                 ByKeyboardClient::ParseModeToEffectId("Flash") == 8);
+        REQUIRE(ByKeyboardClient::EffectIdToModeName(7) == "Ripple" &&
+                ByKeyboardClient::EffectIdToModeName(8) == "Twinkle");
+
+        // CancelToken generation check (zero-allocation cooperative cancellation)
+        std::atomic<uint64_t> cancelGen{7};
+        REQUIRE(!ByKeyboardClient::CancelToken{}.Cancelled());
+        REQUIRE(!(ByKeyboardClient::CancelToken{&cancelGen, 7}).Cancelled());
+        cancelGen.store(8);
+        REQUIRE((ByKeyboardClient::CancelToken{&cancelGen, 7}).Cancelled());
+
+        // Volatile RAM solid & per-key packet encoding (0x88 sub=2 / sub=1)
+        auto ramSolid = ByKeyboardClient::BuildRamSolidPacket(0x38, 0xBD, 0xF8);
+        REQUIRE(ramSolid[0] == 0x13 && ramSolid[1] == 0x88 && ramSolid[2] == 1 && ramSolid[3] == 0 &&
+                ramSolid[4] == 0x23 && ramSolid[5] == 0x38 && ramSolid[6] == 0xBD && ramSolid[7] == 0xF8 &&
+                ramSolid[19] == ByKeyboardClient::Checksum(std::span<const uint8_t>(ramSolid.data(), 19)));
+        const std::array<uint8_t, 10> row10 = {7, 13, 19, 25, 31, 37, 43, 49, 55, 61};
+        auto ramPerKey = ByKeyboardClient::BuildRamPerKeyPackets(0xEF, 0x44, 0x44, row10);
+        REQUIRE(ramPerKey.size() == 1 && ramPerKey[0][1] == 0x88 && ramPerKey[0][4] == 0x1E &&
+                ramPerKey[0][5] == 0xEF && ramPerKey[0][8] == 10 && ramPerKey[0][9] == 7 &&
+                ramPerKey[0][18] == 61 &&
+                ramPerKey[0][19] == ByKeyboardClient::Checksum(std::span<const uint8_t>(ramPerKey[0].data(), 19)));
 
         std::array<uint8_t, ByKeyboardClient::kLedConfigLen> cfg{};
+        cfg[3] = 3;    // debounce level 4
         cfg[9] = 0x05; // sentinel: PatchLedAndPalette must never overwrite cfg[9]
         cfg[10] = 12;
         cfg[14] = 0x01; // wireless
@@ -140,22 +165,28 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         REQUIRE(ByKeyboardClient::DecodeLedConfig(cfg, wiredPal, decodedKb));
         REQUIRE(decodedKb.effectId == 12 && decodedKb.brightness == 4 && decodedKb.speed == 4 &&
                 decodedKb.colorSlot == 5 && decodedKb.activeColorHex == "#00FFFF" && decodedKb.sleepMinutes == 5 &&
-                !decodedKb.winKeyLocked && !decodedKb.knobLightingMode);
+                decodedKb.debounceLevel == 4 && !decodedKb.winKeyLocked && !decodedKb.knobLightingMode);
 
         bool palChanged = false;
         auto palSpan = std::span<uint8_t>(wiredPal.data(), ByKeyboardClient::kWiredPaletteLen);
+        // Custom violet routes to slot 6 and seeds pinned slots 0..5 across shared effects while preserving metadata.
         REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, palSpan, true, "Static", 0xA8, 0x55, 0xF7, 75, 3, palChanged));
-        REQUIRE(palChanged && cfg[9] == 0x05 && cfg[10] == 1 && cfg[58] == 3 && cfg[59] == 0x20 && cfg[14] == 0x01);
-        // Shared slot 0 is synced across single-color effects while metadata bytes 483..511 stay intact.
-        for (int eff : {1, 2, 8, 11, 12, 13}) {
-            const size_t off = static_cast<size_t>(eff) * 21u;
-            REQUIRE(wiredPal[off] == 0xA8 && wiredPal[off + 1] == 0x55 && wiredPal[off + 2] == 0xF7);
+        REQUIRE(palChanged && cfg[9] == 0x05 && cfg[10] == 1 && cfg[58] == 3 && cfg[59] == 0x26 && cfg[14] == 0x01);
+        for (int eff : {1, 2, 7, 8, 11, 12, 13}) {
+            const size_t off6 = static_cast<size_t>(eff) * 21u + 6u * 3u;
+            const size_t off2 = static_cast<size_t>(eff) * 21u + 2u * 3u;
+            REQUIRE(wiredPal[off6] == 0xA8 && wiredPal[off6 + 1] == 0x55 && wiredPal[off6 + 2] == 0xF7);
+            REQUIRE(wiredPal[off2] == 0x38 && wiredPal[off2 + 1] == 0xBD && wiredPal[off2 + 2] == 0xF8);
         }
         REQUIRE(wiredPal[483] == 0x03 && wiredPal[488] == 0x54 && wiredPal[509] == 0x10);
 
-        // Switching to Pulse with same color must skip rewriting palette (0x04 only)
+        // Switching to a pinned swatch (Sky Blue #38BDF8 -> slot 2) or another single-color mode skips palette write!
+        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, palSpan, true, "Ripple", 0x38, 0xBD, 0xF8, 100, 4, palChanged));
+        REQUIRE(!palChanged && cfg[10] == 7 && cfg[56 + 14] == 4 && cfg[57 + 14] == 0x32);
+        REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, palSpan, true, "Twinkle", 0x22, 0xC5, 0x5E, 50, 3, palChanged));
+        REQUIRE(!palChanged && cfg[10] == 8 && cfg[56 + 16] == 2 && cfg[57 + 16] == 0x24);
         REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, palSpan, true, "Pulse", 0xA8, 0x55, 0xF7, 50, 3, palChanged));
-        REQUIRE(!palChanged && cfg[10] == 2 && cfg[60] == 2 && cfg[61] == 0x20);
+        REQUIRE(!palChanged && cfg[10] == 2 && cfg[60] == 2 && cfg[61] == 0x26);
 
         // Turning off keeps valid effect slot with brightness 0 (and escapes masked effects)
         cfg[10] = 6;
@@ -549,7 +580,7 @@ bool D2dPanelApp::SelfTest(std::string& report) {
                     REQUIRE(std::memcmp(px + endY * a._surfPxW, original.data() + endY * a._surfPxW,
                                         sizeof(uint32_t) * a._surfPxW * (a._surfPxH - endY)) == 0);
                     const auto* bottom = a.Hit(page == Page::Mouse      ? CID_FLASH_SLOT1
-                                               : page == Page::Keyboard ? CID_KB_WINLOCK_TOGGLE
+                                               : page == Page::Keyboard ? CID_KB_DEBOUNCE_0
                                                : page == Page::Cooling  ? CID_FAN_PROFILE_0
                                                                         : CID_LIGHT_BRI_SLIDER);
                     REQUIRE(bottom);
@@ -569,7 +600,7 @@ bool D2dPanelApp::SelfTest(std::string& report) {
                     REQUIRE(scrollDiff < 64);
                     if (state != 3) {
                         auto last = page == Page::Mouse      ? CID_FLASH_SLOT1
-                                    : page == Page::Keyboard ? CID_KB_WINLOCK_TOGGLE
+                                    : page == Page::Keyboard ? CID_KB_DEBOUNCE_2
                                     : page == Page::Cooling  ? CID_FAN_TILE_4
                                                              : CID_LIGHT_KB_ENABLE_TOGGLE;
                         a.Reveal(last);
@@ -606,11 +637,15 @@ bool D2dPanelApp::SelfTest(std::string& report) {
     REQUIRE(click(CID_CONFIRM_NO) && !a.Hit(CID_CONFIRM_YES));
     REQUIRE(click(CID_PAGE_KEYBOARD));
     REQUIRE(click(CID_KB_SYNC_BTN) && !a._config.syncKbWithMotherboard);
+    REQUIRE(click(CID_KB_MODE_1) && a._config.kbMode == "Ripple");
+    REQUIRE(click(CID_KB_MODE_2) && a._config.kbMode == "Twinkle");
     REQUIRE(click(CID_KB_MODE_4) && a._config.kbMode == "Reactive");
     REQUIRE(click(CID_KB_SWATCH_2) && a._config.kbColorHex == "#38BDF8");
     REQUIRE(click(CID_KB_SLEEP_3) && a._snap.keyboard.sleepMinutes == 10);
     REQUIRE(click(CID_KB_KNOB_LIGHT) && a._snap.keyboard.knobLightingMode);
     REQUIRE(click(CID_KB_WINLOCK_TOGGLE) && a._snap.keyboard.winKeyLocked);
+    REQUIRE(click(CID_KB_DEBOUNCE_0) && a._snap.keyboard.debounceLevel == 1);
+    REQUIRE(click(CID_KB_DEBOUNCE_2) && a._snap.keyboard.debounceLevel == 8);
     REQUIRE(click(CID_PAGE_COOLING));
     REQUIRE(click(CID_FAN_TILE_0));
     REQUIRE(a.Hit(CID_FAN_DRAWER_MANUAL) && !a.Hit(CID_FAN_DRAWER_MANUAL)->enabled);
@@ -763,13 +798,15 @@ bool D2dPanelApp::SelfTest(std::string& report) {
     kbSample.sleepMinutes = 10;
     kbSample.winKeyLocked = true;
     kbSample.knobLightingMode = true;
+    kbSample.debounceLevel = 1;
     mouseWriter.WriteKeyboard(kbSample);
     REQUIRE(reader.ReadCopy(sample));
     KeyboardSnapshot kbDecoded;
     SnapshotShmClient::DecodeKeyboard(sample, kbDecoded);
     REQUIRE(kbDecoded.connected && kbDecoded.identity.family == KeyboardFamily::IlovbeeB87 &&
             kbDecoded.identity.finish == KeyboardFinish::BeeForest && kbDecoded.sleepMinutes == 10 &&
-            kbDecoded.winKeyLocked && kbDecoded.knobLightingMode && kbDecoded.deviceName == "ilovbee B87");
+            kbDecoded.winKeyLocked && kbDecoded.knobLightingMode && kbDecoded.debounceLevel == 1 &&
+            kbDecoded.deviceName == "ilovbee B87");
 
     context = "hardware-independent helpers";
     AppConfig cfg;

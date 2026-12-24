@@ -128,6 +128,9 @@ private:
         CID_KB_KNOB_MEDIA,
         CID_KB_KNOB_LIGHT,
         CID_KB_WINLOCK_TOGGLE,
+        CID_KB_DEBOUNCE_0,
+        CID_KB_DEBOUNCE_1,
+        CID_KB_DEBOUNCE_2,
         CID_ADMIN_ELEVATE,
         CID_FAN_ALL_TOGGLE,
         CID_FAN_PROFILE_0,
@@ -179,7 +182,7 @@ private:
         float x = 0, y = 0, w = 0, h = 0;
         bool enabled = true;
         bool inScrollArea = true;
-        std::wstring tooltip;
+        std::wstring_view tooltip;
     };
 
     struct Painter;
@@ -313,7 +316,7 @@ private:
     RECT _selectionArea{};
     bool _paintQueued = false;
     SegmentSelection _pageIndicator, _lightModeLens, _fanProfileLens, _reportRateLens, _mouseModeLens,
-        _dpiPresetLens, _kbModeLens, _kbSleepLens, _kbKnobLens;
+        _dpiPresetLens, _kbModeLens, _kbSleepLens, _kbKnobLens, _kbDebounceLens;
     ToggleAnim _lightToggleAnim, _ramToggleAnim, _kbToggleAnim, _lightKbToggleAnim, _kbWinLockAnim,
         _autoStartToggleAnim;
     ControlId _sliderAnimId = CID_NONE;
@@ -404,9 +407,19 @@ private:
     std::queue<std::function<void()>> _mbQ;
     std::optional<AppConfig> _pendingConfig;
     UniqueHandle _mbQSignal;
+    struct KbRamPreviewReq {
+        bool enabled = true;
+        uint8_t r = 0, g = 0, b = 0;
+        int brightness = 100;
+        uint64_t gen = 0;
+    };
     bool _hasCoalescedLight = false;
     LightingRequest _coalescedLightReq;
     std::string _coalescedLightLabel;
+    bool _hasCoalescedKbPreview = false;
+    KbRamPreviewReq _coalescedKbPreview{};
+    bool _kbCommitPending = false;
+    std::string _kbCommitLabel;
     std::atomic<uint64_t> _lightWriteGen{0};
     std::atomic<bool> _mbRefreshPending{false};
     std::atomic<bool> _mbForceRescan{false};
@@ -507,7 +520,11 @@ private:
     void SendLighting(const LightingRequest& request, const std::string& label, uint64_t gen);
     void DispatchLighting(bool saveFlash, const std::string& okLabel, bool touchMb = true, bool touchRam = true,
                           bool touchKb = true);
-    void ApplyKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, const std::string& label);
+    void QueueKbRamPreview(bool enabled, const std::string& hex, int brightnessPercent);
+    void ScheduleKbCommit(const std::string& okLabel);
+    void FlushPendingKbCommit();
+    void ApplyKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, int debounceLevel,
+                               const std::string& label);
     void DispatchFanProfile(const std::string& profId, const std::string& label);
     void QueueFanChange(const std::string& profile, const std::string& label,
                         std::optional<FanChannelConfig> channel);

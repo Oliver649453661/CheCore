@@ -243,7 +243,7 @@ bool ParseJson(const std::string& input, JsonValue& out) {
 
 std::string DumpJson(const JsonValue& val, bool pretty) {
     std::string out;
-    out.reserve(512);
+    out.reserve(pretty ? 2048 : 512);
     DumpJsonRec(val, pretty, 0, out);
     return out;
 }

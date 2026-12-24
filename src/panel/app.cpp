@@ -144,7 +144,7 @@ float D2dPanelApp::PageHeight() const {
     case Page::Mouse:
         return kViewportH + (_dpiFineTuneOpen ? kFineH : 0) + (_confirmFlashVisible ? kConfirmH : 0);
     case Page::Keyboard:
-        return kViewportH;
+        return 496.0f;
     case Page::Cooling:
         if (!_snap.isAdmin || !_snap.fans.connected) return kViewportH;
         return std::max(kViewportH, FanDrawerY() + (_fanDrawerOpen ? (FanManual() ? 116 : 186) : 5));

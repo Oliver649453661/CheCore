@@ -98,11 +98,17 @@ bool HardwareHub::WriteMouseOnboardSlot1(const int dpiPresets[5], int defaultInd
     return true;
 }
 
-bool HardwareHub::SetKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, std::string& err) {
-    return _keyboard.ApplySettings(sleepMinutes, knobLightingMode, winKeyLocked, err);
+bool HardwareHub::SetKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, int debounceLevel,
+                                      std::string& err) {
+    return _keyboard.ApplySettings(sleepMinutes, knobLightingMode, winKeyLocked, debounceLevel, err);
 }
 
-LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req) {
+bool HardwareHub::PreviewKeyboardLighting(bool enabled, uint8_t r, uint8_t g, uint8_t b, int brightnessPercent,
+                                          ByKeyboardClient::CancelToken cancel) {
+    return _keyboard.PreviewLighting(enabled, r, g, b, brightnessPercent, cancel);
+}
+
+LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req, ByKeyboardClient::CancelToken kbCancel) {
     LightingApplyResult res;
     const bool on = req.lightsEnabled;
     const bool kbOn = on && req.kbEnabled;
@@ -117,7 +123,7 @@ LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req) {
     // Pure keyboard update: skip IT5701 and SMBus completely.
     if (!req.touchMb && !req.touchRam && req.touchKb) {
         res.kbAttempted = true;
-        res.kbOk = _keyboard.ApplyLighting(kbOn, kbMode, kbR, kbG, kbB, kbBri, kbSpd, res.kbError);
+        res.kbOk = _keyboard.ApplyLighting(kbOn, kbMode, kbR, kbG, kbB, kbBri, kbSpd, res.kbError, kbCancel);
         return res;
     }
 
@@ -131,15 +137,16 @@ LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req) {
         std::string mode;
         uint8_t r, g, b;
         int bri, spd;
+        ByKeyboardClient::CancelToken cancel;
         bool attempted = false;
         bool ok = false;
         std::string err;
-    } kbTask{ &_keyboard, kbOn, kbMode, kbR, kbG, kbB, kbBri, kbSpd, false, false, {} };
+    } kbTask{ &_keyboard, kbOn, kbMode, kbR, kbG, kbB, kbBri, kbSpd, kbCancel, false, false, {} };
 
     auto kbProc = [](LPVOID p) -> DWORD WINAPI {
         auto* t = static_cast<KbLightTask*>(p);
         std::string err;
-        t->ok = t->ctrl->ApplyLighting(t->enabled, t->mode, t->r, t->g, t->b, t->bri, t->spd, err);
+        t->ok = t->ctrl->ApplyLighting(t->enabled, t->mode, t->r, t->g, t->b, t->bri, t->spd, err, t->cancel);
         if (t->ok || err != "键盘未连接") {
             t->attempted = true;
             t->err = std::move(err);
@@ -316,6 +323,7 @@ JsonValue HardwareHub::RunFullProbeJson() {
         kb.Set("sleepMinutes", JsonValue::MakeInt(s.keyboard.sleepMinutes));
         kb.Set("knobLightingMode", JsonValue::MakeBool(s.keyboard.knobLightingMode));
         kb.Set("winKeyLocked", JsonValue::MakeBool(s.keyboard.winKeyLocked));
+        kb.Set("debounceLevel", JsonValue::MakeInt(s.keyboard.debounceLevel));
     }
     kb.Set("error", s.keyboard.lastError.empty() ? JsonValue::MakeNull() : JsonValue::MakeString(s.keyboard.lastError));
     root.Set("keyboard", std::move(kb));

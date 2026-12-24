@@ -34,8 +34,11 @@ public:
     bool SetMouseOnboardMode(bool onboard, std::string& err);
     bool WriteMouseOnboardSlot1(const int dpiPresets[5], int defaultIndex, int reportRateHz, std::string& err);
 
-    bool SetKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, std::string& err);
-    LightingApplyResult ApplyLighting(const LightingRequest& req);
+    bool SetKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, int debounceLevel,
+                             std::string& err);
+    bool PreviewKeyboardLighting(bool enabled, uint8_t r, uint8_t g, uint8_t b, int brightnessPercent,
+                                 ByKeyboardClient::CancelToken cancel = {});
+    LightingApplyResult ApplyLighting(const LightingRequest& req, ByKeyboardClient::CancelToken kbCancel = {});
     bool ApplyFanProfile(const std::string& profileName, const FanChannelConfig customChannels[6], std::string& err);
     bool SetSingleFanManual(int channelIndex, int percent, std::string& err);
     bool SetSingleFanCurve(int channelIndex, int startTempC, int fullTempC, int startPercent, std::string& err);

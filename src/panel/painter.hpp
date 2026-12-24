@@ -39,6 +39,26 @@ struct D2dPanelApp::Painter {
 
     static D2D1_COLOR_F Rgba(Color c) { return D2D1::ColorF(c & 0xffffff, float(c >> 24) / 255); }
     static Color Alpha(Color c, unsigned alpha) { return (c & 0xffffff) | (alpha << 24); }
+    static std::wstring_view FormatInt(wchar_t (&buf)[16], int value, std::wstring_view prefix = {},
+                                       std::wstring_view suffix = {}) {
+        size_t pos = 0;
+        auto put = [&](std::wstring_view s) {
+            for (wchar_t c : s)
+                if (pos < 16) buf[pos++] = c;
+        };
+        put(prefix);
+        unsigned u = value < 0 ? static_cast<unsigned>(-(value + 1)) + 1u : static_cast<unsigned>(value);
+        if (value < 0 && pos < 16) buf[pos++] = L'-';
+        wchar_t digits[12];
+        size_t dn = 0;
+        do {
+            digits[dn++] = static_cast<wchar_t>(L'0' + (u % 10));
+            u /= 10;
+        } while (u);
+        while (dn && pos < 16) buf[pos++] = digits[--dn];
+        put(suffix);
+        return {buf, pos};
+    }
     bool Visible(float l, float t, float w, float h) const {
         return l < clip.right && t < clip.bottom && l + w > clip.left && t + h > clip.top;
     }

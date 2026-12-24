@@ -8,6 +8,7 @@ using namespace panel;
 void D2dPanelApp::ClosePanel(bool lostFocus) {
     if (_closing || !_hwnd) return;
     _closing = true;
+    FlushPendingKbCommit();
     _shm.SetPanelClosedTick(lostFocus ? GetTickCount64() : 0);
     DestroyWindow(_hwnd);
 }
@@ -292,6 +293,10 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        if (wp == kTimerKbCommit) {
+            FlushPendingKbCommit();
+            return 0;
+        }
         if (wp == kTimerIdleTrim) {
             KillTimer(_hwnd, kTimerIdleTrim);
             if (!_selectionAnimating && _draggingSlider == CID_NONE && !_closing) {
@@ -318,6 +323,7 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         KillTimer(hw, kTimerHoverTip);
         KillTimer(hw, kTimerIdleTrim);
         KillTimer(hw, kTimerDeepHibernate);
+        KillTimer(hw, kTimerKbCommit);
         {
             std::lock_guard<std::mutex> lk(_uiSyncLock);
             _hwnd = nullptr;

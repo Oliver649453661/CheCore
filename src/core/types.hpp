@@ -80,6 +80,7 @@ struct KeyboardSnapshot {
     int sleepMinutes = 5;        // 0 = never, 1..20 min
     bool knobLightingMode = false; // false = media/volume, true = lighting
     int osMode = 0;              // 0 = Windows, 1 = Android, 2 = Mac
+    int debounceLevel = 4;       // 1..8 (cfg[3] + 1; 1=fastest, 4=default, 8=strongest)
 
     std::string lastError;
 };
@@ -448,18 +449,19 @@ struct SharedSnapshotShm {
     int32_t kbColorSlot;
     int32_t kbSleepMinutes;
     int32_t kbOsMode;
+    int32_t kbDebounceLevel;
     char kbName[64];
     char kbColorHex[12];
     char kbFwVer[16];
 };
 #pragma pack(pop)
-static_assert(sizeof(SharedSnapshotShm) == 624);
+static_assert(sizeof(SharedSnapshotShm) == 628);
 static_assert(offsetof(SharedSnapshotShm, mouseSlot1Dpis) == 68);
 static_assert(offsetof(SharedSnapshotShm, isAdmin) == 176);
 static_assert(offsetof(SharedSnapshotShm, kbConnected) == 488);
 
 constexpr uint32_t kShmMagic = 0x43484331u;
-constexpr uint32_t kShmVersion = 2u;
+constexpr uint32_t kShmVersion = 3u;
 constexpr wchar_t kShmName[] = L"Local\\CheCore_Snapshot_Shm";
 constexpr wchar_t kSingleInstanceMutex[] = L"Local\\CheCore_SingleInstance_Mutex";
 constexpr wchar_t kShowFlyoutEvent[] = L"Local\\CheCore_ShowFlyout_Event";

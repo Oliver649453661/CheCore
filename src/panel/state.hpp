@@ -53,7 +53,8 @@ inline bool KeyboardVisualEquals(const KeyboardSnapshot& a, const KeyboardSnapsh
            a.brightness == b.brightness && a.speed == b.speed && a.colorSlot == b.colorSlot &&
            a.activeColorHex == b.activeColorHex && a.hasSettings == b.hasSettings &&
            a.winKeyLocked == b.winKeyLocked && a.sleepMinutes == b.sleepMinutes &&
-           a.knobLightingMode == b.knobLightingMode && a.osMode == b.osMode && a.deviceName == b.deviceName;
+           a.knobLightingMode == b.knobLightingMode && a.osMode == b.osMode &&
+           a.debounceLevel == b.debounceLevel && a.deviceName == b.deviceName;
 }
 
 } // namespace checore::panel

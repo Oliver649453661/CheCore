@@ -51,7 +51,7 @@ void D2dPanelApp::Painter::Track(ControlId id, float l, float t, float w, float 
                                  std::wstring_view tip, bool scroll) {
     if (!record) return;
     app._hitIndex[id] = static_cast<int>(app._hits.size());
-    app._hits.push_back({id, l, t, w, h, enabled, scroll, std::wstring(tip)});
+    app._hits.push_back({id, l, t, w, h, enabled, scroll, tip});
 }
 
 void D2dPanelApp::Painter::InMotion(float l, float t, float w, float h) {
@@ -181,8 +181,12 @@ void D2dPanelApp::Painter::Input(ControlId id, float l, float t, float w) {
         if (nearField(0) && nearField(8) && nearField(16))
             Dot(l + w - 10, t + 15, 4.35f, Alpha(p.secondary, 120), .75f);
     } else {
-        const auto value = focused ? Utf8ToWide(app._dpiEditText) : std::to_wstring(app._pendingDpi);
-        Text(value, app._tfMonoMd, l, t, w, 30, p.ink, Center);
+        if (focused) {
+            Text(Utf8ToWide(app._dpiEditText), app._tfMonoMd, l, t, w, 30, p.ink, Center);
+        } else {
+            wchar_t num[16];
+            Text(FormatInt(num, app._pendingDpi), app._tfMonoMd, l, t, w, 30, p.ink, Center);
+        }
     }
     // Caret is composited once on the final DIB, never baked into a tile.
 }
@@ -200,7 +204,7 @@ void D2dPanelApp::Painter::Swatches(ControlId first, float l, float top, float w
     for (int i = 0; i < 8; ++i) {
         float cx = l + 13 + (w - 26) * i / 7;
         auto id = ControlId(first + i);
-        if (record) Track(id, cx - 13, top, 26, 30, enabled, Utf8ToWide(kSwatchNamesU8[i]));
+        if (record) Track(id, cx - 13, top, 26, 30, enabled, kSwatchNamesW[i]);
         if (!Visible(cx - 14, top, 28, 30)) continue;
         const bool active = selected == kSwatchHexes[i];
         const bool hot = enabled && app._hoverId == id;

@@ -2,6 +2,7 @@
 #include "core/util.hpp"
 #include <setupapi.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -16,12 +17,14 @@ constexpr uint8_t kCmdStatus = 0x07;
 constexpr uint8_t kCmdSetPalette = 0x09;
 constexpr uint8_t kCmdReadLed = 0x44;
 constexpr uint8_t kCmdReadPalette = 0x49;
+constexpr uint8_t kCmdRamLed = 0x88;
 
 constexpr uint8_t kWiredReportId = 0x06;
 constexpr size_t kWiredFeatureLen = 520;
 constexpr uint8_t kWiredReadPsd = 0x82;
 constexpr uint8_t kWiredReadLed = 0x84;
 constexpr uint8_t kWiredWriteLed = 0x04;
+constexpr uint8_t kWiredRamLed = 0x08;
 constexpr uint8_t kWiredReadPalette = 0x8A;
 constexpr uint8_t kWiredWritePalette = 0x0A;
 
@@ -29,9 +32,21 @@ constexpr size_t kChunkMax = 14;
 constexpr size_t kPaletteCount = 23;
 constexpr size_t kPaletteColors = 7;
 constexpr size_t kPaletteModelOff = 483;
-// Single-color effects sharing palette slot 0 (1=Static, 2=Pulse, 8=Flash/Twinkling,
-// 11=Wave/NeonStream, 12=Reactive, 13=SineWave) so mode switches skip palette writes.
-constexpr int kSharedColorEffects[] = {1, 2, 8, 11, 12, 13};
+// Single-color effects sharing hardware palette slots 0..6 (1=Static, 2=Pulse, 7=Ripple,
+// 8=Twinkle/Flash, 11=Wave/NeonStream, 12=Reactive, 13=SineWave).
+constexpr int kSharedColorEffects[] = {1, 2, 7, 8, 11, 12, 13};
+// Slots 0..5 cache CheCore's 6 core swatches so switching them skips 35-packet palette writes.
+constexpr std::array<std::array<uint8_t, 3>, 6> kPinnedPaletteRgb = {{
+    {0xDC, 0xEE, 0xFF}, // 0: Ice Blue
+    {0xFF, 0xFF, 0xFF}, // 1: White
+    {0x38, 0xBD, 0xF8}, // 2: Sky Blue
+    {0x25, 0x63, 0xEB}, // 3: Cobalt
+    {0x22, 0xC5, 0x5E}, // 4: Emerald
+    {0xEF, 0x44, 0x44}, // 5: Coral Red
+}};
+constexpr std::array<uint8_t, 3> kDefaultSlot6Rgb = {0xA8, 0x55, 0xF7}; // 6: Violet (or custom)
+// Verified ilovbee B87 physical LED indices for number row '1'..'0' (col 1..10, row 1).
+constexpr std::array<uint8_t, 10> kNumberRowLeds = {7, 13, 19, 25, 31, 37, 43, 49, 55, 61};
 
 struct ScopedKeyboardMutex {
     UniqueHandle h;
@@ -169,6 +184,24 @@ bool IsMulticolorEffect(int effectId) {
     return effectId == 3 || effectId == 11 || effectId == 15 || effectId == 16 || effectId == 17;
 }
 
+bool IsKeyTriggeredDarkIdleEffect(int effectId) {
+    return effectId == 7 || effectId == 12;
+}
+
+void ScaleRgbByHwBrightness(uint8_t r, uint8_t g, uint8_t b, int hwBri, uint8_t& outR, uint8_t& outG, uint8_t& outB) {
+    const double scale = std::clamp(hwBri, 0, 4) / 4.0;
+    outR = static_cast<uint8_t>(std::lround(r * scale));
+    outG = static_cast<uint8_t>(std::lround(g * scale));
+    outB = static_cast<uint8_t>(std::lround(b * scale));
+}
+
+int FindPinnedSlot(uint8_t r, uint8_t g, uint8_t b) {
+    for (int i = 0; i < int(kPinnedPaletteRgb.size()); ++i) {
+        if (kPinnedPaletteRgb[i][0] == r && kPinnedPaletteRgb[i][1] == g && kPinnedPaletteRgb[i][2] == b) return i;
+    }
+    return -1;
+}
+
 } // namespace
 
 uint8_t ByKeyboardClient::Checksum(std::span<const uint8_t> packet19) {
@@ -190,6 +223,35 @@ std::array<uint8_t, ByKeyboardClient::kPacketLen> ByKeyboardClient::BuildPacket(
     if (len > 0) std::memcpy(p.data() + 5, chunk.data(), len);
     p[19] = Checksum(std::span<const uint8_t>(p.data(), 19));
     return p;
+}
+
+std::array<uint8_t, ByKeyboardClient::kPacketLen> ByKeyboardClient::BuildRamSolidPacket(uint8_t r, uint8_t g,
+                                                                                        uint8_t b) {
+    const uint8_t rgb[3] = {r, g, b};
+    return BuildPacket(kCmdRamLed, 1, 0, 2, rgb);
+}
+
+std::vector<std::array<uint8_t, ByKeyboardClient::kPacketLen>> ByKeyboardClient::BuildRamPerKeyPackets(
+    uint8_t r, uint8_t g, uint8_t b, std::span<const uint8_t> ledIndices) {
+    std::vector<std::array<uint8_t, kPacketLen>> packets;
+    if (ledIndices.empty()) return packets;
+    const size_t count = std::min<size_t>(ledIndices.size(), 80);
+    std::vector<uint8_t> payload;
+    payload.reserve(4 + count);
+    payload.push_back(r);
+    payload.push_back(g);
+    payload.push_back(b);
+    payload.push_back(static_cast<uint8_t>(count));
+    for (size_t i = 0; i < count; ++i) payload.push_back(ledIndices[i]);
+    const size_t nPkg = (payload.size() + kChunkMax - 1) / kChunkMax;
+    packets.reserve(nPkg);
+    for (size_t idx = 0; idx < nPkg; ++idx) {
+        const size_t off = idx * kChunkMax;
+        const size_t len = std::min(kChunkMax, payload.size() - off);
+        packets.push_back(BuildPacket(kCmdRamLed, static_cast<uint8_t>(nPkg), static_cast<uint8_t>(idx), 1,
+                                      std::span<const uint8_t>(payload.data() + off, len)));
+    }
+    return packets;
 }
 
 KeyboardIdentity ByKeyboardClient::DecodeIdentityReply(std::span<const uint8_t> packet20) {
@@ -274,9 +336,10 @@ int ByKeyboardClient::ParseModeToEffectId(const std::string& modeName) {
     if (lo == "static") return 1;
     if (lo == "pulse" || lo == "breathing" || lo == "breath") return 2;
     if (lo == "colorcycle" || lo == "cycle" || lo == "spectrum" || lo == "rainbow") return 3;
+    if (lo == "ripple" || lo == "ripples") return 7; // Ripples Shining
+    if (lo == "twinkle" || lo == "stars" || lo == "flash") return 8; // Twinkling Stars (honors user color)
     if (lo == "wave") return 11; // Neon Stream (effect 6 is masked off by firmware)
     if (lo == "reactive" || lo == "reaction") return 12;
-    if (lo == "flash") return 8; // Twinkling Stars (always lit, honors motherboard color)
     return 1;
 }
 
@@ -292,9 +355,11 @@ std::string ByKeyboardClient::EffectIdToModeName(int effectId) {
     case 15:
     case 16:
         return "ColorCycle";
+    case 7:
+        return "Ripple";
     case 8:
     case 17:
-        return "Flash";
+        return "Twinkle";
     case 11:
     case 13:
         return "Wave";
@@ -349,6 +414,7 @@ bool ByKeyboardClient::DecodeLedConfig(std::span<const uint8_t> cfg, std::span<c
     out.sleepMinutes = static_cast<int>(cfg[24]) / 2;
     out.knobLightingMode = cfg[26] != 0;
     out.osMode = static_cast<int>(cfg[27]);
+    out.debounceLevel = std::clamp<int>(static_cast<int>(cfg[3]) + 1, 1, 8);
     return true;
 }
 
@@ -373,23 +439,77 @@ bool ByKeyboardClient::PatchLedAndPalette(std::array<uint8_t, kLedConfigLen>& cf
     cfg[10] = static_cast<uint8_t>(targetEff);
 
     const bool multicolor = IsMulticolorEffect(targetEff);
-    const uint8_t colorSlot = multicolor ? 7u : 0u;
+    uint8_t colorSlot = multicolor ? 7u : 0u;
     const size_t slotOff = 56u + static_cast<size_t>(targetEff) * 2u;
-    cfg[slotOff] = static_cast<uint8_t>(hwBri);
-    cfg[slotOff + 1] = static_cast<uint8_t>(((hwSpd & 0x0Fu) << 4) | (colorSlot & 0x0Fu));
 
     if (!multicolor && hwBri > 0) {
-        for (int eff : kSharedColorEffects) {
-            if (eff < 0 || eff >= int(kPaletteCount)) continue;
-            const size_t palOff = static_cast<size_t>(eff) * kPaletteColors * 3u;
-            if (pal[palOff] != r || pal[palOff + 1] != g || pal[palOff + 2] != b) {
-                pal[palOff] = r;
-                pal[palOff + 1] = g;
-                pal[palOff + 2] = b;
-                paletteChanged = true;
+        // Reuse any existing hardware slot (0..6) already synced across shared effects to skip Flash palette writes.
+        int hitSlot = -1;
+        for (int s = 0; s < int(kPaletteColors); ++s) {
+            bool allMatch = true;
+            for (int eff : kSharedColorEffects) {
+                const size_t off = static_cast<size_t>(eff) * kPaletteColors * 3u + static_cast<size_t>(s) * 3u;
+                if (pal[off] != r || pal[off + 1] != g || pal[off + 2] != b) {
+                    allMatch = false;
+                    break;
+                }
+            }
+            if (allMatch) {
+                hitSlot = s;
+                break;
             }
         }
+
+        if (hitSlot >= 0) {
+            colorSlot = static_cast<uint8_t>(hitSlot);
+        } else {
+            const int pinned = FindPinnedSlot(r, g, b);
+            const int targetSlot = (pinned >= 0) ? pinned : 6;
+            colorSlot = static_cast<uint8_t>(targetSlot);
+
+            // While paying for a palette write, seed pinned slots 0..5 (and default slot 6 if unseeded)
+            // so future preset switches stay 0x04-only. Bytes 483..511 are never touched.
+            for (int eff : kSharedColorEffects) {
+                if (eff < 0 || eff >= int(kPaletteCount)) continue;
+                const size_t rowBase = static_cast<size_t>(eff) * kPaletteColors * 3u;
+                for (int s = 0; s < int(kPinnedPaletteRgb.size()); ++s) {
+                    const size_t off = rowBase + static_cast<size_t>(s) * 3u;
+                    const auto& prgb = kPinnedPaletteRgb[s];
+                    if (pal[off] != prgb[0] || pal[off + 1] != prgb[1] || pal[off + 2] != prgb[2]) {
+                        pal[off] = prgb[0];
+                        pal[off + 1] = prgb[1];
+                        pal[off + 2] = prgb[2];
+                        paletteChanged = true;
+                    }
+                }
+                const size_t off6 = rowBase + 6u * 3u;
+                if (targetSlot == 6) {
+                    if (pal[off6] != r || pal[off6 + 1] != g || pal[off6 + 2] != b) {
+                        pal[off6] = r;
+                        pal[off6 + 1] = g;
+                        pal[off6 + 2] = b;
+                        paletteChanged = true;
+                    }
+                } else {
+                    const bool factoryWhiteOrZero =
+                        (pal[off6] == 0xFF && pal[off6 + 1] == 0xFF && pal[off6 + 2] == 0xFF) ||
+                        (pal[off6] == 0x00 && pal[off6 + 1] == 0x00 && pal[off6 + 2] == 0x00);
+                    if (factoryWhiteOrZero) {
+                        pal[off6] = kDefaultSlot6Rgb[0];
+                        pal[off6 + 1] = kDefaultSlot6Rgb[1];
+                        pal[off6 + 2] = kDefaultSlot6Rgb[2];
+                        paletteChanged = true;
+                    }
+                }
+            }
+        }
+    } else if (!multicolor && hwBri == 0) {
+        colorSlot = cfg[slotOff + 1] & 0x0Fu;
+        if (colorSlot >= kPaletteColors) colorSlot = 0;
     }
+
+    cfg[slotOff] = static_cast<uint8_t>(hwBri);
+    cfg[slotOff + 1] = static_cast<uint8_t>(((hwSpd & 0x0Fu) << 4) | (colorSlot & 0x0Fu));
     return true;
 }
 
@@ -471,7 +591,7 @@ bool ByKeyboardClient::AcquireWiredSession(bool forceRescan, HidSession& out) {
         _hasCachedWiredIdentity = false;
     }
 
-    auto wiredList = hid::EnumerateByVid(kWiredVid);
+    auto wiredList = hid::EnumerateByVid(kWiredVid, kWiredPid);
     for (const auto& d : wiredList) {
         if (d.productId != kWiredPid || d.featureReportLength != kWiredFeatureLen) continue;
         if (d.usagePage != 0xFF00 || d.usage != 0x01) continue;
@@ -511,7 +631,7 @@ bool ByKeyboardClient::AcquireWirelessSession(bool forceRescan, HidSession& out)
         _hasCachedWirelessIdentity = false;
     }
 
-    auto wirelessList = hid::EnumerateByVidOverlapped(kWirelessVid);
+    auto wirelessList = hid::EnumerateByVidOverlapped(kWirelessVid, kWirelessPid);
     for (const auto& d : wirelessList) {
         if (d.productId != kWirelessPid) continue;
         if (d.usagePage != 0xFF02 || d.usage != 0x0002) continue;
@@ -612,7 +732,7 @@ bool ByKeyboardClient::ReadBlockLocked(HANDLE h, uint8_t readCmd, std::vector<ui
         };
         uint8_t rx[kPacketLen]{};
         for (int tries = 0; tries < 96; ++tries) {
-            if (!hid::ReadReport(h, rx, sizeof(rx), tries == 0 ? 400 : 120)) break;
+            if (!hid::ReadReport(h, rx, sizeof(rx), tries == 0 ? 450 : 180)) break;
             if (rx[0] != kReportId || rx[1] != readCmd) continue;
             if (rx[19] != Checksum(std::span<const uint8_t>(rx, 19))) continue;
             if (rx[2] & 0x80u) break;
@@ -721,7 +841,7 @@ bool ByKeyboardClient::ReadBluetoothBattery(KeyboardSnapshot& out) {
 }
 
 bool ByKeyboardClient::IsWiredDevicePresent() {
-    auto wiredList = hid::EnumerateByVid(kWiredVid);
+    auto wiredList = hid::EnumerateByVid(kWiredVid, kWiredPid);
     for (const auto& d : wiredList) {
         if (d.productId == kWiredPid && d.usagePage == 0xFF00 && d.usage == 0x01 &&
             d.featureReportLength == kWiredFeatureLen) {
@@ -847,10 +967,20 @@ KeyboardSnapshot ByKeyboardClient::ReadSnapshot(bool forceRescan, bool respectUs
             dst.sleepMinutes = prev.sleepMinutes;
             dst.knobLightingMode = prev.knobLightingMode;
             dst.osMode = prev.osMode;
+            dst.debounceLevel = prev.debounceLevel;
         }
     };
 
+    auto tryBluetoothFallback = [&]() -> bool {
+        KeyboardSnapshot btSnap;
+        if (!ReadBluetoothBattery(btSnap)) return false;
+        snap = std::move(btSnap);
+        StoreLastSnapshot(snap);
+        return true;
+    };
+
     if (!gotIdentityReply) {
+        if (tryBluetoothFallback()) return snap;
         snap.connected = false;
         snap.asleep = true;
         if (snap.identity.family == KeyboardFamily::IlovbeeB87) carryPreviousLightingAndSettings(snap);
@@ -864,6 +994,7 @@ KeyboardSnapshot ByKeyboardClient::ReadSnapshot(bool forceRescan, bool respectUs
     if (forceRescan) {
         bool linkOnline = false;
         if (!QueryLinkOnlineLocked(sess.handle.Get(), linkOnline) || !linkOnline) {
+            if (tryBluetoothFallback()) return snap;
             snap.connected = false;
             snap.asleep = true;
             carryPreviousLightingAndSettings(snap);
@@ -889,6 +1020,7 @@ KeyboardSnapshot ByKeyboardClient::ReadSnapshot(bool forceRescan, bool respectUs
         return BuildAndStoreSnapshot(false, cfgVec);
     }
 
+    if (tryBluetoothFallback()) return snap;
     snap.asleep = true;
     snap.connected = false;
     carryPreviousLightingAndSettings(snap);
@@ -896,8 +1028,153 @@ KeyboardSnapshot ByKeyboardClient::ReadSnapshot(bool forceRescan, bool respectUs
     return snap;
 }
 
+bool ByKeyboardClient::SendSolidRamLocked(HANDLE h, bool isWired, uint8_t r, uint8_t g, uint8_t b) {
+    if (isWired) {
+        std::array<uint8_t, kWiredFeatureLen> req{};
+        req[0] = kWiredReportId;
+        req[1] = kWiredRamLed;
+        req[2] = 0x02; // index 2: solid fill all 126 LEDs in volatile RAM
+        req[4] = 1;
+        req[6] = 3;
+        req[8] = r;
+        req[9] = g;
+        req[10] = b;
+        return hid::SetFeature(h, req.data(), req.size());
+    }
+    auto pkt = BuildRamSolidPacket(r, g, b);
+    return hid::WriteReport(h, pkt.data(), pkt.size(), 150);
+}
+
+bool ByKeyboardClient::SendPerKeyRamLocked(HANDLE h, bool isWired, uint8_t r, uint8_t g, uint8_t b,
+                                           std::span<const uint8_t> ledIndices) {
+    if (isWired) {
+        std::array<uint8_t, kWiredFeatureLen> req{};
+        req[0] = kWiredReportId;
+        req[1] = kWiredRamLed;
+        req[2] = 0x00; // index 0: 378B interleaved [R,G,B] x 126 LEDs in volatile RAM
+        req[4] = 1;
+        req[6] = static_cast<uint8_t>(378 & 0xFF);
+        req[7] = static_cast<uint8_t>((378 >> 8) & 0xFF);
+        for (uint8_t idx : ledIndices) {
+            if (idx >= 126) continue;
+            const size_t off = 8u + static_cast<size_t>(idx) * 3u;
+            req[off] = r;
+            req[off + 1] = g;
+            req[off + 2] = b;
+        }
+        return hid::SetFeature(h, req.data(), req.size());
+    }
+    auto packets = BuildRamPerKeyPackets(r, g, b, ledIndices);
+    for (size_t i = 0; i < packets.size(); ++i) {
+        if (!hid::WriteReport(h, packets[i].data(), packets[i].size(), 150)) return false;
+        if (i + 1 < packets.size()) Sleep(14);
+    }
+    return true;
+}
+
+bool ByKeyboardClient::FadeSolidRamLocked(HANDLE h, bool isWired, uint8_t sr, uint8_t sg, uint8_t sb, uint8_t er,
+                                          uint8_t eg, uint8_t eb, int steps, int stepMs, CancelToken cancel) {
+    if (steps <= 1) {
+        if (cancel.Cancelled()) return false;
+        if (_ramActive && _ramRgb[0] == er && _ramRgb[1] == eg && _ramRgb[2] == eb) return true;
+        if (!SendSolidRamLocked(h, isWired, er, eg, eb)) return false;
+        _ramRgb = {er, eg, eb};
+        _ramActive = true;
+        return true;
+    }
+    const ULONGLONG tStart = GetTickCount64();
+    for (int i = 1; i <= steps; ++i) {
+        if (cancel.Cancelled()) return false;
+        const double t = static_cast<double>(i) / static_cast<double>(steps);
+        const double e = t * t * (3.0 - 2.0 * t);
+        const uint8_t r = static_cast<uint8_t>(std::lround(sr + (static_cast<double>(er) - sr) * e));
+        const uint8_t g = static_cast<uint8_t>(std::lround(sg + (static_cast<double>(eg) - sg) * e));
+        const uint8_t b = static_cast<uint8_t>(std::lround(sb + (static_cast<double>(eb) - sb) * e));
+        if (!_ramActive || _ramRgb[0] != r || _ramRgb[1] != g || _ramRgb[2] != b) {
+            if (!SendSolidRamLocked(h, isWired, r, g, b)) return false;
+            _ramRgb = {r, g, b};
+            _ramActive = true;
+        }
+        if (i < steps && stepMs > 0) {
+            const ULONGLONG target = tStart + static_cast<ULONGLONG>(i) * static_cast<ULONGLONG>(stepMs);
+            const ULONGLONG now = GetTickCount64();
+            if (now < target) Sleep(static_cast<DWORD>(target - now));
+        }
+    }
+    return true;
+}
+
+void ByKeyboardClient::ResolveStartRgb(uint8_t& r, uint8_t& g, uint8_t& b, std::span<const uint8_t> liveCfg,
+                                       std::span<const uint8_t> livePal) const {
+    if (_ramActive) {
+        r = _ramRgb[0];
+        g = _ramRgb[1];
+        b = _ramRgb[2];
+        return;
+    }
+    if (liveCfg.size() == kLedConfigLen && liveCfg[126] == 0x5Au && liveCfg[127] == 0xA5u) {
+        const int eff = static_cast<int>(liveCfg[10]);
+        if (eff >= 1 && eff <= 20 && !IsKeyTriggeredDarkIdleEffect(eff)) {
+            const size_t slotOff = 56u + static_cast<size_t>(eff) * 2u;
+            const int bri = std::clamp<int>(liveCfg[slotOff], 0, 4);
+            const int slot = static_cast<int>(liveCfg[slotOff + 1] & 0x0Fu);
+            if (bri > 0) {
+                uint8_t pr = 0x38, pg = 0xBD, pb = 0xF8;
+                if (!IsMulticolorEffect(eff) && slot >= 0 && slot < int(kPaletteColors) &&
+                    livePal.size() >= kPaletteLen) {
+                    const size_t off = static_cast<size_t>(eff) * kPaletteColors * 3u + static_cast<size_t>(slot) * 3u;
+                    pr = livePal[off];
+                    pg = livePal[off + 1];
+                    pb = livePal[off + 2];
+                }
+                ScaleRgbByHwBrightness(pr, pg, pb, bri, r, g, b);
+                return;
+            }
+        }
+    }
+    KeyboardSnapshot prev;
+    if (LastKnownSnapshot(prev) && prev.connected && !prev.isBluetooth && prev.hasLighting && prev.brightness > 0 &&
+        prev.effectId != 0 && !IsKeyTriggeredDarkIdleEffect(prev.effectId)) {
+        uint8_t pr = 0x38, pg = 0xBD, pb = 0xF8;
+        if (!IsMulticolorEffect(prev.effectId) && !prev.activeColorHex.empty()) {
+            AppConfig::ParseHexRgb(prev.activeColorHex, pr, pg, pb);
+        }
+        ScaleRgbByHwBrightness(pr, pg, pb, prev.brightness, r, g, b);
+        return;
+    }
+    r = g = b = 0;
+}
+
+bool ByKeyboardClient::PreviewLighting(bool enabled, uint8_t r, uint8_t g, uint8_t b, int brightnessPercent,
+                                       CancelToken cancel) {
+    if (cancel.Cancelled()) return false;
+    ScopedKeyboardMutex guard(800);
+    if (!guard) return false;
+    HidSession sess;
+    bool receiverFound = false;
+    if (!AcquireSession(false, sess, receiverFound)) return false;
+
+    if (sess.isWired) {
+        SyncTransportCache(true);
+        if (!_hasCachedWiredIdentity || _cachedWiredIdentity.family != KeyboardFamily::IlovbeeB87) return false;
+    } else {
+        SyncTransportCache(false);
+        std::string ignored;
+        if (!EnsureWirelessB87Locked(sess.handle.Get(), ignored)) return false;
+        WaitKeysQuiet(250);
+    }
+
+    const int hwBri = enabled ? PercentToHwBrightness(brightnessPercent) : 0;
+    uint8_t tr = 0, tg = 0, tb = 0;
+    ScaleRgbByHwBrightness(r, g, b, hwBri, tr, tg, tb);
+    uint8_t sr = 0, sg = 0, sb = 0;
+    ResolveStartRgb(sr, sg, sb);
+    if (sr == tr && sg == tg && sb == tb && _ramActive) return true;
+    return FadeSolidRamLocked(sess.handle.Get(), sess.isWired, sr, sg, sb, tr, tg, tb, 7, 16, cancel);
+}
+
 bool ByKeyboardClient::ApplyLighting(bool enabled, const std::string& modeName, uint8_t r, uint8_t g, uint8_t b,
-                                     int brightnessPercent, int speed1to5, std::string& err) {
+                                     int brightnessPercent, int speed1to5, std::string& err, CancelToken cancel) {
     ScopedKeyboardMutex guard;
     if (!guard) {
         err = "键盘总线忙";
@@ -909,6 +1186,21 @@ bool ByKeyboardClient::ApplyLighting(bool enabled, const std::string& modeName, 
         err = "键盘未连接";
         return false;
     }
+
+    auto computeTargetVisualRgb = [&](const std::array<uint8_t, kLedConfigLen>& cfg, uint8_t& tr, uint8_t& tg,
+                                      uint8_t& tb) {
+        const int eff = static_cast<int>(cfg[10]);
+        const int hwBri = (eff >= 1 && eff <= 20) ? std::clamp<int>(cfg[56u + static_cast<size_t>(eff) * 2u], 0, 4) : 0;
+        if (!enabled || hwBri <= 0 || eff == 0 || IsKeyTriggeredDarkIdleEffect(eff)) {
+            tr = tg = tb = 0;
+            return;
+        }
+        if (IsMulticolorEffect(eff)) {
+            ScaleRgbByHwBrightness(0x38, 0xBD, 0xF8, hwBri, tr, tg, tb);
+        } else {
+            ScaleRgbByHwBrightness(r, g, b, hwBri, tr, tg, tb);
+        }
+    };
 
     if (sess.isWired) {
         SyncTransportCache(true);
@@ -946,42 +1238,59 @@ bool ByKeyboardClient::ApplyLighting(bool enabled, const std::string& modeName, 
             return false;
         }
 
-        if (palChanged) {
-            bool palVerified = false;
-            for (int attempt = 0; attempt < 2 && !palVerified; ++attempt) {
-                Sleep(attempt == 0 ? 120 : 150);
-                if (!WiredWriteBlock(sess.handle.Get(), kWiredWritePalette, 0, pal.data(), kWiredPaletteLen)) {
-                    err = "写入有线调色板失败";
-                    continue;
+        uint8_t tr = 0, tg = 0, tb = 0;
+        computeTargetVisualRgb(cfg, tr, tg, tb);
+        const bool needWrite = palChanged || cfg != origCfg;
+
+        if (needWrite) {
+            uint8_t sr = 0, sg = 0, sb = 0;
+            ResolveStartRgb(sr, sg, sb, origCfg,
+                            _hasCachedPal ? std::span<const uint8_t>(_cachedPal.data(), _cachedPalLen)
+                                          : std::span<const uint8_t>(pal.data(), kWiredPaletteLen));
+            if (sr || sg || sb) {
+                if (!FadeSolidRamLocked(sess.handle.Get(), true, sr, sg, sb, 0, 0, 0, 7, 18, cancel)) {
+                    if (cancel.Cancelled()) return true;
                 }
-                Sleep(60);
-                std::array<uint8_t, kWiredPaletteLen> verifyPal{};
-                if (WiredReadValidatedPalette(sess.handle.Get(), verifyPal, 2)) {
-                    bool match = true;
-                    for (int eff : kSharedColorEffects) {
-                        const size_t off = static_cast<size_t>(eff) * kPaletteColors * 3u;
-                        if (verifyPal[off] != pal[off] || verifyPal[off + 1] != pal[off + 1] ||
-                            verifyPal[off + 2] != pal[off + 2]) {
-                            match = false;
-                            break;
+            }
+            if (cancel.Cancelled()) return true;
+
+            if (palChanged) {
+                bool palVerified = false;
+                for (int attempt = 0; attempt < 2 && !palVerified; ++attempt) {
+                    Sleep(attempt == 0 ? 100 : 140);
+                    if (!WiredWriteBlock(sess.handle.Get(), kWiredWritePalette, 0, pal.data(), kWiredPaletteLen)) {
+                        err = "写入有线调色板失败";
+                        continue;
+                    }
+                    Sleep(60);
+                    std::array<uint8_t, kWiredPaletteLen> verifyPal{};
+                    if (WiredReadValidatedPalette(sess.handle.Get(), verifyPal, 2)) {
+                        bool match = true;
+                        for (int eff : kSharedColorEffects) {
+                            const size_t rowBase = static_cast<size_t>(eff) * kPaletteColors * 3u;
+                            for (size_t i = 0; i < kPaletteColors * 3u; ++i) {
+                                if (verifyPal[rowBase + i] != pal[rowBase + i]) {
+                                    match = false;
+                                    break;
+                                }
+                            }
+                            if (!match) break;
+                        }
+                        if (match) {
+                            pal = verifyPal;
+                            palVerified = true;
                         }
                     }
-                    if (match) {
-                        pal = verifyPal;
-                        palVerified = true;
-                    }
                 }
+                if (!palVerified) {
+                    if (err.empty()) err = "有线调色板回读校验失败";
+                    return false;
+                }
+                _cachedPal = pal;
+                _cachedPalLen = kWiredPaletteLen;
+                _hasCachedPal = true;
             }
-            if (!palVerified) {
-                if (err.empty()) err = "有线调色板回读校验失败";
-                return false;
-            }
-            _cachedPal = pal;
-            _cachedPalLen = kWiredPaletteLen;
-            _hasCachedPal = true;
-        }
 
-        if (palChanged || cfg != origCfg) {
             const size_t slotOff = 56u + static_cast<size_t>(cfg[10]) * 2u;
             const auto expectedEff = cfg[10];
             const auto expectedBri = cfg[slotOff];
@@ -993,8 +1302,16 @@ bool ByKeyboardClient::ApplyLighting(bool enabled, const std::string& modeName, 
                     })) {
                 return false;
             }
+
+            if ((tr || tg || tb) && !cancel.Cancelled()) {
+                FadeSolidRamLocked(sess.handle.Get(), true, 0, 0, 0, tr, tg, tb, 9, 18, cancel);
+            }
+        } else if (_ramActive) {
+            FadeSolidRamLocked(sess.handle.Get(), true, _ramRgb[0], _ramRgb[1], _ramRgb[2], tr, tg, tb, 6, 16, cancel);
         }
 
+        _ramRgb = {tr, tg, tb};
+        _ramActive = false;
         BuildAndStoreSnapshot(true, cfg);
         return true;
     }
@@ -1036,26 +1353,52 @@ bool ByKeyboardClient::ApplyLighting(bool enabled, const std::string& modeName, 
         return false;
     }
 
-    if (palChanged) {
-        Sleep(80);
-        if (!WriteBlockLocked(sess.handle.Get(), kCmdSetPalette, pal, err)) return false;
-        std::memcpy(_cachedPal.data(), pal.data(), kPaletteLen);
-        _cachedPalLen = kPaletteLen;
-        _hasCachedPal = true;
-        Sleep(180);
-    }
+    uint8_t tr = 0, tg = 0, tb = 0;
+    computeTargetVisualRgb(cfg, tr, tg, tb);
+    const bool needWrite = palChanged || cfg != origCfg;
 
-    if (palChanged || cfg != origCfg) {
-        if (!palChanged) Sleep(50);
+    if (needWrite) {
+        WaitKeysQuiet(300);
+        uint8_t sr = 0, sg = 0, sb = 0;
+        ResolveStartRgb(sr, sg, sb, origCfg,
+                        _hasCachedPal ? std::span<const uint8_t>(_cachedPal.data(), _cachedPalLen)
+                                      : std::span<const uint8_t>(pal.data(), kPaletteLen));
+        const bool didFadeOut = (sr || sg || sb);
+        if (didFadeOut) {
+            if (!FadeSolidRamLocked(sess.handle.Get(), false, sr, sg, sb, 0, 0, 0, 7, 18, cancel)) {
+                if (cancel.Cancelled()) return true;
+            }
+        }
+        if (cancel.Cancelled()) return true;
+
+        if (palChanged) {
+            Sleep(50);
+            if (!WriteBlockLocked(sess.handle.Get(), kCmdSetPalette, pal, err)) return false;
+            std::memcpy(_cachedPal.data(), pal.data(), kPaletteLen);
+            _cachedPalLen = kPaletteLen;
+            _hasCachedPal = true;
+            Sleep(140);
+        }
+
+        if (!palChanged && didFadeOut) Sleep(30);
         if (!WriteBlockLocked(sess.handle.Get(), kCmdSetLed, cfg, err)) return false;
-        Sleep(60);
+
+        if ((tr || tg || tb) && !cancel.Cancelled()) {
+            FadeSolidRamLocked(sess.handle.Get(), false, 0, 0, 0, tr, tg, tb, 9, 18, cancel);
+        }
+    } else if (_ramActive) {
+        WaitKeysQuiet(250);
+        FadeSolidRamLocked(sess.handle.Get(), false, _ramRgb[0], _ramRgb[1], _ramRgb[2], tr, tg, tb, 6, 16, cancel);
     }
 
+    _ramRgb = {tr, tg, tb};
+    _ramActive = false;
     BuildAndStoreSnapshot(false, cfg);
     return true;
 }
 
-bool ByKeyboardClient::ApplySettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, std::string& err) {
+bool ByKeyboardClient::ApplySettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, int debounceLevel,
+                                     std::string& err) {
     ScopedKeyboardMutex guard;
     if (!guard) {
         err = "键盘总线忙";
@@ -1069,6 +1412,7 @@ bool ByKeyboardClient::ApplySettings(int sleepMinutes, bool knobLightingMode, bo
     }
 
     const uint8_t sleepUnits = static_cast<uint8_t>(std::clamp(sleepMinutes, 0, 20) * 2);
+    const uint8_t debounceByte = static_cast<uint8_t>(std::clamp(debounceLevel, 1, 8) - 1);
 
     if (sess.isWired) {
         SyncTransportCache(true);
@@ -1082,18 +1426,26 @@ bool ByKeyboardClient::ApplySettings(int sleepMinutes, bool knobLightingMode, bo
             return false;
         }
         const auto origCfg = cfg;
+        cfg[3] = debounceByte;
         cfg[15] = winKeyLocked ? 1u : 0u;
         cfg[24] = sleepUnits;
         cfg[26] = knobLightingMode ? 1u : 0u;
 
         if (cfg != origCfg) {
-            const uint8_t expWin = cfg[15], expSleep = cfg[24], expKnob = cfg[26];
-            if (!WiredWriteAndVerifyLed(sess.handle.Get(), cfg, "写入键盘设置失败", "键盘设置回读校验失败", err,
-                                        [&](const auto& v) {
-                                            return v[15] == expWin && v[24] == expSleep && v[26] == expKnob;
-                                        })) {
+            uint8_t sr = 0, sg = 0, sb = 0;
+            ResolveStartRgb(sr, sg, sb, origCfg,
+                            _hasCachedPal ? std::span<const uint8_t>(_cachedPal.data(), _cachedPalLen)
+                                          : std::span<const uint8_t>{});
+            if (sr || sg || sb) FadeSolidRamLocked(sess.handle.Get(), true, sr, sg, sb, 0, 0, 0, 6, 16, {});
+            const uint8_t expDeb = cfg[3], expWin = cfg[15], expSleep = cfg[24], expKnob = cfg[26];
+            if (!WiredWriteAndVerifyLed(
+                    sess.handle.Get(), cfg, "写入键盘设置失败", "键盘设置回读校验失败", err, [&](const auto& v) {
+                        return v[3] == expDeb && v[15] == expWin && v[24] == expSleep && v[26] == expKnob;
+                    })) {
                 return false;
             }
+            if (sr || sg || sb) FadeSolidRamLocked(sess.handle.Get(), true, 0, 0, 0, sr, sg, sb, 7, 16, {});
+            _ramActive = false;
         }
         BuildAndStoreSnapshot(true, cfg);
         return true;
@@ -1111,17 +1463,73 @@ bool ByKeyboardClient::ApplySettings(int sleepMinutes, bool knobLightingMode, bo
     std::array<uint8_t, kLedConfigLen> cfg{};
     std::memcpy(cfg.data(), liveCfgVec.data(), kLedConfigLen);
     const auto origCfg = cfg;
+    cfg[3] = debounceByte;
     cfg[15] = winKeyLocked ? 1u : 0u;
     cfg[24] = sleepUnits;
     cfg[26] = knobLightingMode ? 1u : 0u;
 
     if (cfg != origCfg) {
-        Sleep(50);
+        WaitKeysQuiet(300);
+        uint8_t sr = 0, sg = 0, sb = 0;
+        ResolveStartRgb(sr, sg, sb, origCfg,
+                        _hasCachedPal ? std::span<const uint8_t>(_cachedPal.data(), _cachedPalLen)
+                                      : std::span<const uint8_t>{});
+        if (sr || sg || sb) FadeSolidRamLocked(sess.handle.Get(), false, sr, sg, sb, 0, 0, 0, 6, 16, {});
+        Sleep(30);
         if (!WriteBlockLocked(sess.handle.Get(), kCmdSetLed, cfg, err)) return false;
-        Sleep(60);
+        if (sr || sg || sb) FadeSolidRamLocked(sess.handle.Get(), false, 0, 0, 0, sr, sg, sb, 7, 16, {});
+        _ramActive = false;
     }
 
     BuildAndStoreSnapshot(false, cfg);
+    return true;
+}
+
+bool ByKeyboardClient::FlashLowBatteryAlert() {
+    ScopedKeyboardMutex guard(400);
+    if (!guard) return false;
+    HidSession sess;
+    bool receiverFound = false;
+    if (!AcquireSession(false, sess, receiverFound)) return false;
+
+    if (sess.isWired) {
+        SyncTransportCache(true);
+        if (!_hasCachedWiredIdentity || _cachedWiredIdentity.family != KeyboardFamily::IlovbeeB87) return false;
+    } else {
+        SyncTransportCache(false);
+        std::string ignored;
+        if (!EnsureWirelessB87Locked(sess.handle.Get(), ignored)) return false;
+        WaitKeysQuiet(300);
+    }
+
+    // Two gentle red breathing pulses on number row '1'..'0' in volatile RAM (zero Flash writes).
+    SendSolidRamLocked(sess.handle.Get(), sess.isWired, 0, 0, 0);
+    Sleep(30);
+    constexpr int kHalfSteps = 7;
+    constexpr ULONGLONG kStepMs = 38;
+    for (int pulse = 0; pulse < 2; ++pulse) {
+        const ULONGLONG pulseStart = GetTickCount64();
+        uint8_t lastR = 255, lastG = 255, lastB = 255;
+        for (int step = 1; step <= kHalfSteps * 2; ++step) {
+            const double p = (step <= kHalfSteps) ? (static_cast<double>(step) / kHalfSteps)
+                                                  : (static_cast<double>(kHalfSteps * 2 - step) / kHalfSteps);
+            const double e = p * p * (3.0 - 2.0 * p);
+            const uint8_t rr = static_cast<uint8_t>(std::lround(0xEF * e));
+            const uint8_t rg = static_cast<uint8_t>(std::lround(0x28 * e));
+            const uint8_t rb = static_cast<uint8_t>(std::lround(0x28 * e));
+            if (rr != lastR || rg != lastG || rb != lastB) {
+                if (!SendPerKeyRamLocked(sess.handle.Get(), sess.isWired, rr, rg, rb, kNumberRowLeds)) return false;
+                lastR = rr;
+                lastG = rg;
+                lastB = rb;
+            }
+            const ULONGLONG target = pulseStart + static_cast<ULONGLONG>(step) * kStepMs;
+            const ULONGLONG now = GetTickCount64();
+            if (now < target) Sleep(static_cast<DWORD>(target - now));
+        }
+        if (pulse == 0) Sleep(70);
+    }
+    _ramActive = false;
     return true;
 }
 

@@ -47,6 +47,7 @@ void D2dPanelApp::PopulateSample(bool offline) {
         _snap.keyboard.sleepMinutes = 5;
         _snap.keyboard.knobLightingMode = false;
         _snap.keyboard.osMode = 0;
+        _snap.keyboard.debounceLevel = 4;
     }
     {
         _snap.mouse.connected = true;

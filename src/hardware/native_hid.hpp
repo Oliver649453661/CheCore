@@ -24,9 +24,9 @@ constexpr uint16_t kIteVid = 0x048D;
 constexpr uint16_t kCompxVid = 0x3554;
 constexpr uint16_t kSinoWealthVid = 0x258A;
 
-std::vector<HidDeviceInfo> EnumerateByVid(uint16_t vid);
+std::vector<HidDeviceInfo> EnumerateByVid(uint16_t vid, uint16_t pidFilter = 0);
 std::vector<HidDeviceInfo> EnumerateLogitechHidppLongDevices();
-std::vector<HidDeviceInfo> EnumerateByVidOverlapped(uint16_t vid);
+std::vector<HidDeviceInfo> EnumerateByVidOverlapped(uint16_t vid, uint16_t pidFilter = 0);
 
 UniqueHandle OpenSync(const std::wstring& devicePath);
 UniqueHandle OpenOverlapped(const std::wstring& devicePath);

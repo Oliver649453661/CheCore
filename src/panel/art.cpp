@@ -254,14 +254,18 @@ void D2dPanelApp::Painter::KeyboardArt(float cx, float cy) {
 
     // Separate recessed key-wells on the solid white deck so bezel bridges stay crisp white
     // and south-facing RGB light never leaks across the solid bezel or status-bar region.
+    auto* spectrum = app._brushes.spectrum;
+    const bool multi = lit && p.lights.keyboardSpectrum && spectrum != nullptr;
+    if (multi) {
+        spectrum->SetStartPoint({4.5f, 42.0f});
+        spectrum->SetEndPoint({94.5f, 42.0f});
+    }
     const Color wellBase = lit ? 0xFFE8ECEF : 0xFFD9E0E7;
     auto drawWell = [&](float l, float top, float r, float bot) {
         auto rect = D2D1::RoundedRect({l, top, r, bot}, 1.3f, 1.3f);
         rt->FillRoundedRectangle(rect, Ink(wellBase));
         if (lit) {
-            if (auto* spectrum = app._brushes.spectrum; p.lights.keyboardSpectrum && spectrum) {
-                spectrum->SetStartPoint({4.5f, 42.0f});
-                spectrum->SetEndPoint({94.5f, 42.0f});
+            if (multi) {
                 spectrum->SetOpacity(0.32f);
                 rt->FillRoundedRectangle(rect, spectrum);
                 spectrum->SetOpacity(1.0f);
@@ -293,14 +297,10 @@ void D2dPanelApp::Painter::KeyboardArt(float cx, float cy) {
         auto* path = g[rows[i]];
         if (!path) continue;
         if (lit) {
-            auto* spectrum = app._brushes.spectrum;
-            const bool multi = p.lights.keyboardSpectrum && spectrum != nullptr;
             // 1. Soft south-facing light bloom onto the white switch plate right under each keycap
             {
                 Transform bloom(rt, Matrix3x2F::Translation(0.0f, 1.25f));
                 if (multi) {
-                    spectrum->SetStartPoint({4.5f, 42.0f});
-                    spectrum->SetEndPoint({94.5f, 42.0f});
                     spectrum->SetOpacity(0.72f);
                     rt->FillGeometry(path, spectrum);
                     spectrum->SetOpacity(1.0f);
@@ -312,8 +312,6 @@ void D2dPanelApp::Painter::KeyboardArt(float cx, float cy) {
             {
                 Transform core(rt, Matrix3x2F::Translation(0.0f, 0.82f));
                 if (multi) {
-                    spectrum->SetStartPoint({4.5f, 42.0f});
-                    spectrum->SetEndPoint({94.5f, 42.0f});
                     rt->FillGeometry(path, spectrum);
                     rt->DrawGeometry(path, spectrum, 0.58f);
                 } else {
@@ -437,7 +435,8 @@ void D2dPanelApp::Painter::Hero() {
             Box(l, t + 78, 26, 13, 3, 0, battery, 1.25f);
             Box(l + 27.6f, t + 82, 2, 5, 1, battery);
             if (percent) Box(l + 2.6f, t + 80.6f, std::max(2.0f, 20.8f * percent / 100), 7.8f, 1.6f, battery);
-            Text(std::to_wstring(percent) + L"%", app._tfMonoMd, l + 37, t + 72, 42, 24, battery);
+            wchar_t pctBuf[16];
+            Text(FormatInt(pctBuf, percent, {}, L"%"), app._tfMonoMd, l + 37, t + 72, 42, 24, battery);
             if (charging) {
                 Icon(Glyph::Bolt, l + 80, t + 77, 14, battery);
                 Text(L"充电中", app._tfSmall, l + 97, t + 72, 66, 24, p.secondary);
@@ -452,8 +451,8 @@ void D2dPanelApp::Painter::Hero() {
                            : L"USB 供电  ·  固件 v" + Utf8ToWide(kb.identity.firmwareVersion);
             } else {
                 info = kb.identity.firmwareVersion.empty()
-                           ? L"2.4G 在线  ·  固件未报电量"
-                           : L"2.4G 在线  ·  固件 v" + Utf8ToWide(kb.identity.firmwareVersion);
+                           ? L"2.4G 在线  ·  Fn+Enter 看电"
+                           : L"2.4G  ·  v" + Utf8ToWide(kb.identity.firmwareVersion) + L"  ·  Fn+Enter 看电";
             }
             Text(info, app._tfSmall, l + 13, t + 72, 188, 24, p.secondary);
         } else {
@@ -487,15 +486,16 @@ void D2dPanelApp::Painter::Hero() {
         Color temperature = !thermal ? p.muted : f.cpuTempC >= 85 ? p.error : f.cpuTempC >= 75 ? p.amber : p.ink;
         const auto cpu = app._platform.cpuLabel.empty() ? std::wstring(L"CPU") : Utf8ToWide(app._platform.cpuLabel);
         Text(cpu, cpu.size() <= 12 ? app._tfBrand : app._tfBody, l, t + 10, 135, 32, p.ink);
-        Text(thermal ? std::to_wstring(f.cpuTempC) + L"°C" : L"--°C", app._tfMonoLg, l + 120, t + 8, 85, 36,
-             temperature, Right);
+        wchar_t tempBuf[16];
+        Text(thermal ? FormatInt(tempBuf, f.cpuTempC, {}, L"°C") : std::wstring_view(L"--°C"), app._tfMonoLg, l + 120,
+             t + 8, 85, 36, temperature, Right);
         const int temps[] = {f.systemTempC, f.vrmTempC, f.pchTempC};
         const wchar_t* labels[] = {L"主板", L"VRM", L"PCH"};
         for (int i = 0; i < 3; ++i) {
             float a = l + i * 68;
             Text(labels[i], app._tfSmall, a, t + 53, 52, 18, p.secondary);
-            Text(thermal ? std::to_wstring(temps[i]) + L"°C" : L"--°C", app._tfMonoMd, a, t + 73, 60, 24,
-                 thermal ? p.ink : p.muted);
+            Text(thermal ? FormatInt(tempBuf, temps[i], {}, L"°C") : std::wstring_view(L"--°C"), app._tfMonoMd, a,
+                 t + 73, 60, 24, thermal ? p.ink : p.muted);
             if (i) Line(a - 13, t + 59, a - 13, t + 91, p.divider);
         }
     } else {
@@ -505,10 +505,16 @@ void D2dPanelApp::Painter::Hero() {
         Text(name, name.size() > 18 ? app._tfTitle : app._tfBrand, l, t + 12, 210, 31, p.ink);
         if (m.connected) {
             Icon(m.isWired ? Glyph::Usb : Glyph::Wireless, l, t + 47, 16, p.accent);
-            auto link = m.isWired ? L"USB 有线" : L"LIGHTSPEED 无线";
-            Text(link + (m.protocolVersion.empty() ? std::wstring{}
-                                                   : L"   ·   HID++ " + Utf8ToWide(m.protocolVersion)),
-                 app._tfSmall, l + 21, t + 43, 187, 24, p.secondary);
+            const wchar_t* link = m.isWired ? L"USB 有线" : L"LIGHTSPEED 无线";
+            wchar_t linkBuf[48];
+            std::wstring_view linkText = link;
+            if (!m.protocolVersion.empty()) {
+                int n = std::swprintf(linkBuf, 48, L"%ls   ·   HID++ %.*hs", link,
+                                      static_cast<int>(std::min<size_t>(m.protocolVersion.size(), 12)),
+                                      m.protocolVersion.c_str());
+                if (n > 0) linkText = {linkBuf, static_cast<size_t>(std::min(n, 47))};
+            }
+            Text(linkText, app._tfSmall, l + 21, t + 43, 187, 24, p.secondary);
         } else {
             Dot(l + 3, t + 54, 3, p.muted);
             Text(L"鼠标休眠或接收器离线", app._tfSmall, l + 13, t + 42, 197, 24, p.secondary);
@@ -520,7 +526,8 @@ void D2dPanelApp::Painter::Hero() {
             Box(l, t + 78, 26, 13, 3, 0, battery, 1.25f);
             Box(l + 27.6f, t + 82, 2, 5, 1, battery);
             if (percent) Box(l + 2.6f, t + 80.6f, std::max(2.0f, 20.8f * percent / 100), 7.8f, 1.6f, battery);
-            Text(std::to_wstring(percent) + L"%", app._tfMonoMd, l + 37, t + 72, 42, 24, battery);
+            wchar_t pctBuf[16];
+            Text(FormatInt(pctBuf, percent, {}, L"%"), app._tfMonoMd, l + 37, t + 72, 42, 24, battery);
             if (charging) {
                 Icon(Glyph::Bolt, l + 80, t + 77, 14, battery);
                 Text(L"充电中", app._tfSmall, l + 97, t + 72, 66, 24, p.secondary);

@@ -156,7 +156,8 @@ void D2dPanelApp::Painter::MousePage() {
     const int dpi = app._pendingDpi;
     if (Row(y + 142, 32)) {
         Caption(Glyph::Target, L"指针灵敏度", y + 146);
-        Text(canDpi ? std::to_wstring(dpi) : L"--", app._tfMonoLg, right - 172, y + 140, 99, 36,
+        wchar_t num[16];
+        Text(canDpi ? FormatInt(num, dpi) : std::wstring_view(L"--"), app._tfMonoLg, right - 172, y + 140, 99, 36,
              canDpi ? p.ink : p.muted, Right);
         Text(L"DPI", app._tfMonoSm, right - 66, y + 148, 28, 26, p.muted);
     }
@@ -175,23 +176,23 @@ void D2dPanelApp::Painter::MousePage() {
     }
     if (record || Row(y + kPresetY, 34)) {
         std::array<Option, 5> opts;
-        wchar_t labels[5][8]{};
-        for (int i = 0; i < 5; ++i) {
-            std::swprintf(labels[i], 8, L"%d", cfg.dpiPresets[i]);
-            opts[i] = {labels[i], canDpi};
-        }
+        wchar_t labels[5][16]{};
+        for (int i = 0; i < 5; ++i) opts[i] = {FormatInt(labels[i], cfg.dpiPresets[i]), canDpi};
         Segments(CID_DPI_PRESET_0, x, y + kPresetY, kContentW, 34, opts, app.FindDpiPresetSlot(dpi), app._tfMonoSm,
                  &app._dpiPresetLens);
     }
     float offset = 0;
     if (app._dpiFineTuneOpen) {
         const float t = y + 281;
-        Text(L"精确值", app._tfSmall, x, t, 50, 30, p.secondary);
-        Input(CID_DPI_CUSTOM_INPUT, x + 54, t, 90);
-        Button(CID_DPI_CUSTOM_APPLY, x + 152, t, 70, 30, L"应用", Glyph::Count, true, canDpi);
-        Button(CID_DPI_CUSTOM_SAVE, x + 230, t, kContentW - 230, 30,
-               L"存为档位 " + std::to_wstring(app._selectedPresetSlot + 1), Glyph::Save, false, true,
-               L"更新此预设，保留其他档位");
+        if (record || Row(t, 30)) {
+            Text(L"精确值", app._tfSmall, x, t, 50, 30, p.secondary);
+            Input(CID_DPI_CUSTOM_INPUT, x + 54, t, 90);
+            Button(CID_DPI_CUSTOM_APPLY, x + 152, t, 70, 30, L"应用", Glyph::Count, true, canDpi);
+            wchar_t saveLbl[16];
+            Button(CID_DPI_CUSTOM_SAVE, x + 230, t, kContentW - 230, 30,
+                   FormatInt(saveLbl, app._selectedPresetSlot + 1, L"存为档位 "), Glyph::Save, false, true,
+                   L"更新此预设，保留其他档位");
+        }
         offset += kFineH;
     }
     const float rate = y + kRateY + offset;
@@ -203,36 +204,42 @@ void D2dPanelApp::Painter::MousePage() {
             Text(interval, app._tfMonoSm, right - 100, rate - 34, 100, 26, p.muted, Right);
         }
     }
-    std::array<Option, 4> rates;
-    constexpr auto hzLabels = std::array{L"125 Hz", L"250 Hz", L"500 Hz", L"1000 Hz"};
-    int selected = -1;
-    for (int i = 0; i < 4; ++i) {
-        const auto& avail = m.supportedReportRatesHz;
-        const bool supported = avail.empty() || std::find(avail.begin(), avail.end(), kRateVals[i]) != avail.end();
-        rates[i] = {hzLabels[i], m.connected && m.hasReportRate && supported};
-        if (m.currentReportRateHz == kRateVals[i]) selected = i;
+    if (record || Row(rate, 34)) {
+        std::array<Option, 4> rates;
+        constexpr auto hzLabels = std::array{L"125 Hz", L"250 Hz", L"500 Hz", L"1000 Hz"};
+        int selected = -1;
+        for (int i = 0; i < 4; ++i) {
+            const auto& avail = m.supportedReportRatesHz;
+            const bool supported = avail.empty() || std::find(avail.begin(), avail.end(), kRateVals[i]) != avail.end();
+            rates[i] = {hzLabels[i], m.connected && m.hasReportRate && supported};
+            if (m.currentReportRateHz == kRateVals[i]) selected = i;
+        }
+        Segments(CID_RATE_0, x, rate, kContentW, 34, rates, selected, app._tfMonoSm, &app._reportRateLens);
     }
-    Segments(CID_RATE_0, x, rate, kContentW, 34, rates, selected, app._tfMonoSm, &app._reportRateLens);
     const float onboard = y + kOnboardY + offset;
     const bool has = m.connected && m.hasOnboardProfiles;
     if (Row(onboard, 62)) {
         Line(x, onboard, right, onboard, p.divider);
         Caption(Glyph::Chip, L"板载配置", onboard + 13);
-        std::wstring slot = has ? L"未读取槽位 1" : L"板载配置不可用";
+        wchar_t slotBuf[48];
+        std::wstring_view slot = has ? std::wstring_view(L"未读取槽位 1") : std::wstring_view(L"板载配置不可用");
         if (has && m.hasSlot1Data) {
             const int idx = std::clamp(m.onboardSlot1DefaultIndex, 0, 4);
-            slot = L"S1  ·  " + std::to_wstring(m.onboardSlot1Dpis[idx]) + L" DPI  ·  " +
-                   std::to_wstring(m.onboardSlot1ReportRateHz) + L" Hz";
+            int n = std::swprintf(slotBuf, 48, L"S1  ·  %d DPI  ·  %d Hz", m.onboardSlot1Dpis[idx],
+                                  m.onboardSlot1ReportRateHz);
+            if (n > 0) slot = {slotBuf, static_cast<size_t>(std::min(n, 47))};
         }
         Text(slot, app._tfSmall, x, onboard + 40, 172, 19, p.muted);
     }
-    const std::array modes = {Option{L"板载", has, L"使用鼠标中保存的配置"},
-                              Option{L"主机", has, L"由主机软件控制"}};
-    Segments(CID_ONBOARD_MODE, right - 196, onboard + 19, 104, 34, modes, has ? (m.isOnboardMode ? 0 : 1) : -1,
-             app._tfBody, &app._mouseModeLens);
-    Button(CID_FLASH_SLOT1, right - 84, onboard + 19, 84, 34, L"写入 S1", Glyph::Save, true,
-           has && m.onboardProfileFormat == 4, L"确认后写入 5 档 DPI 和回报率，并校验 CRC16");
-    if (app._confirmFlashVisible) Confirm(onboard + 68, true);
+    if (record || Row(onboard + 19, 34)) {
+        const std::array modes = {Option{L"板载", has, L"使用鼠标中保存的配置"},
+                                  Option{L"主机", has, L"由主机软件控制"}};
+        Segments(CID_ONBOARD_MODE, right - 196, onboard + 19, 104, 34, modes, has ? (m.isOnboardMode ? 0 : 1) : -1,
+                 app._tfBody, &app._mouseModeLens);
+        Button(CID_FLASH_SLOT1, right - 84, onboard + 19, 84, 34, L"写入 S1", Glyph::Save, true,
+               has && m.onboardProfileFormat == 4, L"确认后写入 5 档 DPI 和回报率，并校验 CRC16");
+    }
+    if (app._confirmFlashVisible && (record || Row(onboard + 68, 54))) Confirm(onboard + 68, true);
 }
 
 void D2dPanelApp::Painter::KeyboardPage() {
@@ -280,11 +287,13 @@ void D2dPanelApp::Painter::KeyboardPage() {
         if (!record && !Row(top, 24)) return;
         Text(name, app._tfBody, x, top, 54, 24, enabled ? p.secondary : p.muted);
         Slider(id, x + 54, top, kContentW - 102, speed ? (value - 1) / 4.0f : value / 100.0f, enabled);
-        if (Row(top, 24))
-            Text(!enabled ? L"—"
-                 : speed  ? L"L" + std::to_wstring(value)
-                          : std::to_wstring(value) + L"%",
+        if (Row(top, 24)) {
+            wchar_t num[16];
+            Text(!enabled ? std::wstring_view(L"—")
+                 : speed  ? FormatInt(num, value, L"L")
+                          : FormatInt(num, value, {}, L"%"),
                  app._tfMonoSm, right - 42, top, 42, 24, p.ink, Right);
+        }
     };
     const bool animatedMode = _stricmp(activeMode.c_str(), "Static") != 0 && _stricmp(activeMode.c_str(), "Off") != 0;
     slider(CID_KB_BRI_SLIDER, y + 264, L"亮度", activeBri, false, online);
@@ -295,10 +304,11 @@ void D2dPanelApp::Painter::KeyboardPage() {
     if (Row(sy, 32)) {
         Line(x, sy, right, sy, p.divider);
         Caption(Glyph::Chip, L"自动休眠", sy + 10);
-        std::wstring sleepText = !canSet                ? L"—"
-                                 : kb.sleepMinutes == 0 ? L"不休眠"
-                                                        : std::to_wstring(kb.sleepMinutes) + L" 分钟";
-        Text(sleepText, app._tfSmall, right - 88, sy + 10, 88, 24, p.muted, Right);
+        wchar_t num[16];
+        Text(!canSet                ? std::wstring_view(L"—")
+             : kb.sleepMinutes == 0 ? std::wstring_view(L"不休眠")
+                                    : FormatInt(num, kb.sleepMinutes, {}, L" 分钟"),
+             app._tfSmall, right - 88, sy + 10, 88, 24, p.muted, Right);
     }
     int sleepIdx = -1;
     if (canSet) {
@@ -325,28 +335,44 @@ void D2dPanelApp::Painter::KeyboardPage() {
         Switch(CID_KB_WINLOCK_TOGGLE, app._kbWinLockAnim, right - 37, by + 6, canSet && kb.winKeyLocked, canSet,
                L"锁定或解锁 Windows 键");
     }
+
+    const float dy = by + 40;
+    if (record || Row(dy, 32)) {
+        Text(L"防抖", app._tfBody, x, dy, 38, 32, canSet ? p.secondary : p.muted);
+        const std::array debounces = {Option{kKbDebounceLabelsW[0], canSet, kKbDebounceTipsW[0]},
+                                      Option{kKbDebounceLabelsW[1], canSet, kKbDebounceTipsW[1]},
+                                      Option{kKbDebounceLabelsW[2], canSet, kKbDebounceTipsW[2]}};
+        int debIdx = -1;
+        if (canSet) debIdx = kb.debounceLevel <= 2 ? 0 : kb.debounceLevel >= 6 ? 2 : 1;
+        Segments(CID_KB_DEBOUNCE_0, x + 40, dy, kContentW - 40, 32, debounces, debIdx, app._tfSmall,
+                 &app._kbDebounceLens);
+    }
 }
 
 void D2dPanelApp::Painter::CoolingPage() {
     const auto& fans = app._snap.fans;
     const float right = x + kContentW;
     const bool live = app._snap.isAdmin && fans.connected;
-    Caption(Glyph::Tune, L"风扇模式", y + 144);
     const auto& current = app._pendingFanProfile.empty() ? app._config.fanProfile : app._pendingFanProfile;
     const bool custom = current == "Custom";
-    Text(custom ? L"自定义"
-         : live ? Utf8ToWide(fans.chipName)
-                : L"",
-         app._tfSmall, right - 110, y + 144, 110, 26, custom ? p.accent : p.muted, Right);
-    std::array<Option, 5> profiles;
-    int selected = -1;
-    for (int i = 0; i < 5; ++i) {
-        bool missing = i == 0 && !fans.hasTrustedBiosBaseline;
-        profiles[i] = {kFanProfLabelsW[i], live && !missing,
-                       live && missing ? L"本次启动未获取 BIOS 基线，请重启电脑后重试" : L""};
-        if (current == kFanProfIds[i]) selected = i;
+    if (Row(y + 144, 26)) {
+        Caption(Glyph::Tune, L"风扇模式", y + 144);
+        Text(custom ? L"自定义"
+             : live ? Utf8ToWide(fans.chipName)
+                    : L"",
+             app._tfSmall, right - 110, y + 144, 110, 26, custom ? p.accent : p.muted, Right);
     }
-    Segments(CID_FAN_PROFILE_0, x, y + 177, kContentW, 34, profiles, selected, app._tfBody, &app._fanProfileLens);
+    if (record || Row(y + 177, 34)) {
+        std::array<Option, 5> profiles;
+        int selected = -1;
+        for (int i = 0; i < 5; ++i) {
+            bool missing = i == 0 && !fans.hasTrustedBiosBaseline;
+            profiles[i] = {kFanProfLabelsW[i], live && !missing,
+                           live && missing ? L"本次启动未获取 BIOS 基线，请重启电脑后重试" : L""};
+            if (current == kFanProfIds[i]) selected = i;
+        }
+        Segments(CID_FAN_PROFILE_0, x, y + 177, kContentW, 34, profiles, selected, app._tfBody, &app._fanProfileLens);
+    }
 
     if (!live) {
         Box(x, y + 236, kContentW, 172, 14, p.tile);
@@ -383,11 +409,13 @@ void D2dPanelApp::Painter::CoolingPage() {
              : ch.hasExtraVectors ? L"BIOS 多段"
                                   : L"智能曲线",
              app._tfMicro, l + 89, t + 7, tileW - 101, 20, !ch.isAuto && ch.isPresent ? p.accent : p.muted, Right);
-        Text(ch.rpm > 0 ? std::to_wstring(ch.rpm) : L"--", app._tfBrand, l + 12, t + 29, 55, 27, ink);
+        wchar_t rpmBuf[16], dutyBuf[16];
+        Text(ch.rpm > 0 ? FormatInt(rpmBuf, ch.rpm) : std::wstring_view(L"--"), app._tfBrand, l + 12, t + 29, 55, 27,
+             ink);
         Text(L"RPM", app._tfMonoXs, l + 69, t + 33, 33, 22, p.muted);
-        std::wstring duty =
-            ch.isPresent ? (ch.isAuto ? L"~" : L"") + std::to_wstring(ch.effectivePercent) + L"%" : L"--";
-        Text(duty, app._tfMonoSm, l + 108, t + 30, tileW - 120, 26, p.secondary, Right);
+        Text(ch.isPresent ? FormatInt(dutyBuf, ch.effectivePercent, ch.isAuto ? L"~" : L"", L"%")
+                          : std::wstring_view(L"--"),
+             app._tfMonoSm, l + 108, t + 30, tileW - 120, 26, p.secondary, Right);
         float ratio = ch.isPresent ? ClampF(ch.effectivePercent / 100.0f, 0, 1) : 0;
         Box(l + 12, t + 65, tileW - 24, 4, 2, p.rail);
         Box(l + 12, t + 65, (tileW - 24) * ratio, 4, 2, ratio >= 0.85f ? p.amber : p.main.fill);
@@ -415,9 +443,13 @@ void D2dPanelApp::Painter::FanDrawer(float top) {
     const int maxFull = critical ? 80 : 85;
     auto row = [&](ControlId id, float t, std::wstring_view label, int value, int min, int max,
                    const wchar_t* unit) {
+        if (!record && !Row(t, 24)) return;
         Text(label, app._tfSmall, x + 13, t, 61, 24, p.secondary);
         Slider(id, x + 74, t, kContentW - 134, (value - min) / float(max - min));
-        if (Row(t, 24)) Text(std::to_wstring(value) + unit, app._tfMonoSm, right - 55, t, 42, 24, p.ink, Right);
+        if (Row(t, 24)) {
+            wchar_t num[16];
+            Text(FormatInt(num, value, {}, unit), app._tfMonoSm, right - 55, t, 42, 24, p.ink, Right);
+        }
     };
     if (manual) {
         row(CID_FAN_MANUAL_SLIDER, top + 55, L"占空比", app._liveFanManual, 25, 100, L"%");
@@ -484,11 +516,13 @@ void D2dPanelApp::Painter::LightingPage() {
         if (!record && !Row(top, 24)) return;
         Text(name, app._tfBody, x, top, 54, 24, enabled ? p.secondary : p.muted);
         Slider(id, x + 54, top, kContentW - 102, speed ? (value - 1) / 5.0f : value / 100.0f, enabled);
-        if (Row(top, 24))
-            Text(!enabled ? L"—"
-                 : speed  ? L"L" + std::to_wstring(value)
-                          : std::to_wstring(value) + L"%",
+        if (Row(top, 24)) {
+            wchar_t num[16];
+            Text(!enabled ? std::wstring_view(L"—")
+                 : speed  ? FormatInt(num, value, L"L")
+                          : FormatInt(num, value, {}, L"%"),
                  app._tfMonoSm, right - 42, top, 42, 24, p.ink, Right);
+        }
     };
     slider(CID_LIGHT_BRI_SLIDER, t + 44, L"亮度", app._liveBri, false, true);
     slider(CID_LIGHT_SPD_SLIDER, t + 80, L"速度", app._liveSpd, true, c.lightsEnabled && selected > 0);

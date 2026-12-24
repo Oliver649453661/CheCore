@@ -68,7 +68,7 @@ void D2dPanelApp::SetMasterLighting(bool on) {
 void D2dPanelApp::DetachKeyboardFromSync() {
     if (!_config.syncKbWithMotherboard) return;
     _config.syncKbWithMotherboard = false;
-    _config.kbMode = (_stricmp(_config.mbMode.c_str(), "Flash") == 0) ? "Pulse" : _config.mbMode;
+    _config.kbMode = (_stricmp(_config.mbMode.c_str(), "Flash") == 0) ? "Twinkle" : _config.mbMode;
     _config.kbColorHex = _config.mbColorHex;
     const int syncedBri = _config.mbBrightness > 0
                               ? ByKeyboardClient::HwBrightnessToPercent(
@@ -93,12 +93,19 @@ void D2dPanelApp::FocusInput(ControlId id) {
 }
 
 void D2dPanelApp::CancelDrag() {
-    if (_draggingSlider == CID_DPI_SLIDER) {
+    const ControlId wasSlider = _draggingSlider;
+    if (wasSlider == CID_DPI_SLIDER) {
         _pendingDpi = _dpiBeforeDrag;
         _dpiEditText = std::to_string(_pendingDpi);
     }
     _pressedId = _draggingSlider = _sliderAnimId = CID_NONE;
     SyncLiveSlidersFromState();
+    if (!_demo && (wasSlider == CID_KB_BRI_SLIDER || wasSlider == CID_LIGHT_KB_BRI_SLIDER) &&
+        _snap.keyboard.connected && !_snap.keyboard.isBluetooth) {
+        const std::string& hex = _config.syncKbWithMotherboard ? _config.mbColorHex : _config.kbColorHex;
+        const int bri = _config.syncKbWithMotherboard ? _config.mbBrightness : _config.kbBrightness;
+        QueueKbRamPreview(_config.lightsEnabled && _config.kbEnabled && bri > 0, hex, bri);
+    }
     if (_hwnd && GetCapture() == _hwnd) ReleaseCapture();
     RequestPaint();
 }
@@ -138,6 +145,17 @@ void D2dPanelApp::UpdateSliderFromMouse(float dipX, bool commit) {
         }
     } else if (_draggingSlider == CID_KB_BRI_SLIDER || _draggingSlider == CID_LIGHT_KB_BRI_SLIDER) {
         update(_liveKbBri, int(std::lround(ratio * 4)) * 25);
+        if (!commit && changed && !_demo && _snap.keyboard.connected && !_snap.keyboard.isBluetooth) {
+            const std::string& mode = _config.syncKbWithMotherboard ? _config.mbMode : _config.kbMode;
+            const bool canSolidPreview = _stricmp(mode.c_str(), "ColorCycle") != 0 &&
+                                         _stricmp(mode.c_str(), "Wave") != 0 &&
+                                         _stricmp(mode.c_str(), "Reactive") != 0 &&
+                                         _stricmp(mode.c_str(), "Ripple") != 0;
+            if (canSolidPreview) {
+                const std::string& hex = _config.syncKbWithMotherboard ? _config.mbColorHex : _config.kbColorHex;
+                QueueKbRamPreview(_liveKbBri > 0, hex, _liveKbBri);
+            }
+        }
         if (commit) {
             const bool needMaster = _liveKbBri > 0 && !_config.lightsEnabled;
             if (needMaster) SetMasterLighting(true);
@@ -325,22 +343,37 @@ void D2dPanelApp::HandleClick(ControlId id) {
             _config.kbMode = "Static";
         _config.kbColorHex = kSwatchHexes[idx];
         QueueConfigSave();
-        DispatchLighting(false, "键盘: " + std::string(kSwatchNamesU8[idx]), needMaster, needMaster, true);
+        const std::string lbl = "键盘: " + std::string(kSwatchNamesU8[idx]);
+        if (!_demo && _hwnd && !needMaster && _snap.keyboard.connected && !_snap.keyboard.isBluetooth &&
+            _stricmp(_config.kbMode.c_str(), "Static") == 0) {
+            SetStatus(lbl, 1);
+            QueueKbRamPreview(true, _config.kbColorHex, _config.kbBrightness);
+            ScheduleKbCommit(lbl);
+        } else {
+            DispatchLighting(false, lbl, needMaster, needMaster, true);
+        }
     } else if (id >= CID_KB_SLEEP_0 && id <= CID_KB_SLEEP_4) {
         int mins = kKbSleepVals[id - CID_KB_SLEEP_0];
         _snap.keyboard.sleepMinutes = mins;
         ApplyKeyboardSettings(mins, _snap.keyboard.knobLightingMode, _snap.keyboard.winKeyLocked,
+                              _snap.keyboard.debounceLevel,
                               mins == 0 ? "键盘休眠: 常亮" : "键盘休眠: " + std::to_string(mins) + " 分钟");
     } else if (id == CID_KB_KNOB_MEDIA || id == CID_KB_KNOB_LIGHT) {
         bool lightMode = (id == CID_KB_KNOB_LIGHT);
         _snap.keyboard.knobLightingMode = lightMode;
         ApplyKeyboardSettings(_snap.keyboard.sleepMinutes, lightMode, _snap.keyboard.winKeyLocked,
-                              lightMode ? "旋钮: 灯效模式" : "旋钮: 音量模式");
+                              _snap.keyboard.debounceLevel, lightMode ? "旋钮: 灯效模式" : "旋钮: 音量模式");
     } else if (id == CID_KB_WINLOCK_TOGGLE) {
         bool locked = !_snap.keyboard.winKeyLocked;
         _snap.keyboard.winKeyLocked = locked;
         ApplyKeyboardSettings(_snap.keyboard.sleepMinutes, _snap.keyboard.knobLightingMode, locked,
-                              locked ? "Win 键已锁定" : "Win 键已解锁");
+                              _snap.keyboard.debounceLevel, locked ? "Win 键已锁定" : "Win 键已解锁");
+    } else if (id >= CID_KB_DEBOUNCE_0 && id <= CID_KB_DEBOUNCE_2) {
+        int idx = id - CID_KB_DEBOUNCE_0;
+        int lvl = kKbDebounceVals[idx];
+        _snap.keyboard.debounceLevel = lvl;
+        ApplyKeyboardSettings(_snap.keyboard.sleepMinutes, _snap.keyboard.knobLightingMode, _snap.keyboard.winKeyLocked,
+                              lvl, "按键防抖: " + WideToUtf8(kKbDebounceLabelsW[idx]));
     } else if (id == CID_ADMIN_ELEVATE) {
         _closeRequestedByElevate = true;
         ClosePanel();

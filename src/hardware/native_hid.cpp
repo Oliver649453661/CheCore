@@ -65,7 +65,7 @@ UniqueHandle OpenOverlapped(const std::wstring& devicePath) {
     return UniqueHandle(h);
 }
 
-static std::vector<HidDeviceInfo> EnumerateInternal(uint16_t vid, bool overlappedOpen) {
+static std::vector<HidDeviceInfo> EnumerateInternal(uint16_t vid, bool overlappedOpen, uint16_t pidFilter = 0) {
     std::vector<HidDeviceInfo> results;
     GUID hidGuid = {};
     HidD_GetHidGuid(&hidGuid);
@@ -74,7 +74,9 @@ static std::vector<HidDeviceInfo> EnumerateInternal(uint16_t vid, bool overlappe
     if (devInfo == INVALID_HANDLE_VALUE) return results;
 
     wchar_t vidToken[16];
-    int tokLen = std::swprintf(vidToken, 16, L"vid_%04x", vid);
+    const int tokLen = std::swprintf(vidToken, 16, L"vid_%04x", vid);
+    wchar_t pidToken[16];
+    const int pidTokLen = pidFilter ? std::swprintf(pidToken, 16, L"pid_%04x", pidFilter) : 0;
 
     alignas(SP_DEVICE_INTERFACE_DETAIL_DATA_W) uint8_t stackBuf[1024];
     std::vector<uint8_t> heapBuf;
@@ -97,6 +99,7 @@ static std::vector<HidDeviceInfo> EnumerateInternal(uint16_t vid, bool overlappe
         }
 
         if (!ContainsAsciiI(detail->DevicePath, vidToken, (size_t)tokLen)) continue;
+        if (pidFilter && !ContainsAsciiI(detail->DevicePath, pidToken, (size_t)pidTokLen)) continue;
 
         std::wstring path(detail->DevicePath);
         UniqueHandle h = overlappedOpen ? OpenOverlapped(path) : OpenSync(path);
@@ -104,7 +107,9 @@ static std::vector<HidDeviceInfo> EnumerateInternal(uint16_t vid, bool overlappe
 
         HIDD_ATTRIBUTES attrs = {};
         attrs.Size = sizeof(attrs);
-        if (!HidD_GetAttributes(h.Get(), &attrs) || attrs.VendorID != vid) continue;
+        if (!HidD_GetAttributes(h.Get(), &attrs) || attrs.VendorID != vid ||
+            (pidFilter && attrs.ProductID != pidFilter))
+            continue;
 
         PHIDP_PREPARSED_DATA ppd = nullptr;
         if (!HidD_GetPreparsedData(h.Get(), &ppd) || !ppd) continue;
@@ -129,12 +134,12 @@ static std::vector<HidDeviceInfo> EnumerateInternal(uint16_t vid, bool overlappe
     return results;
 }
 
-std::vector<HidDeviceInfo> EnumerateByVid(uint16_t vid) {
-    return EnumerateInternal(vid, false);
+std::vector<HidDeviceInfo> EnumerateByVid(uint16_t vid, uint16_t pidFilter) {
+    return EnumerateInternal(vid, false, pidFilter);
 }
 
-std::vector<HidDeviceInfo> EnumerateByVidOverlapped(uint16_t vid) {
-    return EnumerateInternal(vid, true);
+std::vector<HidDeviceInfo> EnumerateByVidOverlapped(uint16_t vid, uint16_t pidFilter) {
+    return EnumerateInternal(vid, true, pidFilter);
 }
 
 std::vector<HidDeviceInfo> EnumerateLogitechHidppLongDevices() {

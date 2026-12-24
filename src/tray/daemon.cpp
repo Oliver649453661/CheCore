@@ -131,6 +131,7 @@ void TrayDaemon::UpdateTrayIconAndTip(bool checkLowBattery) {
     const uint64_t iconSig = BatteryIconKey(_lastMouse, _config.lowBatteryThreshold, _lightTaskbar, lights);
 
     bool triggerLowWarn = false;
+    bool triggerMouseLowKbFlash = false;
     std::wstring lowDeviceName;
     int lowPct = 0;
     if (checkLowBattery && _lastMouse.connected && _lastMouse.hasBattery) {
@@ -139,6 +140,7 @@ void TrayDaemon::UpdateTrayIconAndTip(bool checkLowBattery) {
             if (!_lowBatteryNotified) {
                 _lowBatteryNotified = true;
                 triggerLowWarn = true;
+                triggerMouseLowKbFlash = true;
                 lowDeviceName = Utf8ToWide(_lastMouse.deviceName);
                 lowPct = _lastMouse.batteryPercent;
             }
@@ -199,6 +201,14 @@ void TrayDaemon::UpdateTrayIconAndTip(bool checkLowBattery) {
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_APP_TRAY;
         Shell_NotifyIconW(NIM_ADD, &nid);
+    }
+
+    if (triggerMouseLowKbFlash && _lastKeyboard.connected && !_lastKeyboard.isBluetooth && _mouseQSignal.Valid()) {
+        {
+            std::lock_guard<std::mutex> lk(_mouseQMutex);
+            _mouseQ.push([this]() { _keyboard.FlashLowBatteryAlert(); });
+        }
+        SetEvent(_mouseQSignal.Get());
     }
 
     if (old) DestroyIcon(old);
