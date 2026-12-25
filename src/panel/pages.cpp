@@ -250,17 +250,6 @@ void D2dPanelApp::Painter::KeyboardPage() {
     const bool synced = c.syncKbWithMotherboard;
     const bool lit = c.lightsEnabled && c.kbEnabled;
 
-    if (record || Row(y + 142, 32)) {
-        Caption(Glyph::Light, L"键盘背光", y + 144);
-        Button(CID_KB_SAVE_FLASH, right - 255, y + 142, 96, 30, app._kbSaving ? L"写入中…" : L"写入键盘",
-               Glyph::Save, false, online && !app._kbSaving,
-               L"保存当前灯效到键盘，写入时会熄灯。完成后无需 CheCore 维持");
-        Button(CID_KB_SYNC_BTN, right - 151, y + 142, 99, 30, synced ? L"同步主板" : L"独立调色",
-               synced ? Glyph::Link : Glyph::Unlink, synced && online, online, L"切换同步主板或独立调色");
-        Switch(CID_KB_ENABLE_TOGGLE, app._kbToggleAnim, right - 37, y + 147, lit, online,
-               L"键盘背光开关");
-    }
-
     const std::string& activeMode = synced ? c.mbMode : c.kbMode;
     const std::string& activeHex = synced ? c.mbColorHex : c.kbColorHex;
     const int activeBri = (synced && app._draggingSlider != CID_KB_BRI_SLIDER) ? app._liveBri : app._liveKbBri;
@@ -275,6 +264,20 @@ void D2dPanelApp::Painter::KeyboardPage() {
             selectedMode = i;
             break;
         }
+    }
+
+    if (record || Row(y + 142, 32)) {
+        Caption(Glyph::Light, L"键盘背光", y + 144);
+        if (lit && selectedMode < 0) {
+            const wchar_t* extra = _stricmp(activeMode.c_str(), "Pulse") == 0       ? L"呼吸"
+                                   : _stricmp(activeMode.c_str(), "ColorCycle") == 0 ? L"循环"
+                                                                                     : nullptr;
+            if (extra) Text(extra, app._tfSmall, x + 102, y + 146, 56, 24, p.accent);
+        }
+        Button(CID_KB_SYNC_BTN, right - 151, y + 142, 99, 30, synced ? L"同步主板" : L"独立调色",
+               synced ? Glyph::Link : Glyph::Unlink, synced && online, online, L"切换同步主板或独立调色");
+        Switch(CID_KB_ENABLE_TOGGLE, app._kbToggleAnim, right - 37, y + 147, lit, online,
+               L"键盘背光开关");
     }
     if (record || Row(y + 180, 34)) {
         std::array<Option, 5> modes;

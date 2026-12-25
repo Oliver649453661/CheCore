@@ -1,6 +1,7 @@
 #include "tray/daemon.hpp"
 #include "tray/icon.hpp"
 #include "core/theme.hpp"
+#include <dbt.h>
 #include <shellapi.h>
 #include <algorithm>
 #include <cstdio>
@@ -11,7 +12,7 @@ namespace checore {
 
 static constexpr UINT_PTR kTimerMousePoll = 101;
 static constexpr UINT_PTR kTimerPowerResume = 103;
-static constexpr GUID kDisplayStatus = {0x2b84c20e, 0xad23, 0x4ddf, {0x93,0xdb,0x05,0xff,0xbd,0x7e,0xfc,0xa5}};
+static constexpr UINT_PTR kTimerDeviceChange = 104;
 
 static bool IsPanelWindow(HWND hw) {
     if (!hw || !IsWindow(hw)) return false;
@@ -377,22 +378,12 @@ void TrayDaemon::EnqueueMouseRefresh(bool forceRescan) {
 
 void TrayDaemon::MouseWorkerLoop() {
     HANDLE waits[2] = { _stopEvent.Get(), _mouseQSignal.Get() };
-    std::optional<b87::Scene> live;
-    uint64_t generation = 0;
-    ULONGLONG due = 0;
     while (true) {
         std::function<void()> task;
         bool doRefresh = false;
         bool force = false;
         {
             std::lock_guard<std::mutex> lk(_mouseQMutex);
-            if (_pendingLight) {
-                live = std::exchange(_pendingLight, std::nullopt);
-                generation = _lightGeneration.load();
-                due = 0;
-            } else if (_wakeLightDue.exchange(false) && live) {
-                due = 0;
-            }
             if (!_mouseQ.empty()) {
                 task = std::move(_mouseQ.front());
                 _mouseQ.pop();
@@ -404,20 +395,8 @@ void TrayDaemon::MouseWorkerLoop() {
 
         if (WaitForSingleObject(_stopEvent.Get(), 0) == WAIT_OBJECT_0) break;
         if (!task && !doRefresh) {
-            const bool dispOn = _displayOn.load();
-            const auto now = GetTickCount64();
-            if (live && now >= due && dispOn) {
-                const auto wait = _keyboard.PumpLighting(*live, {&_lightGeneration, generation}, _displayOn.load());
-                due = wait == INFINITE ? UINT64_MAX : GetTickCount64() + wait;
-                _livePumping.store(due != UINT64_MAX, std::memory_order_relaxed);
-                continue;
-            }
-            _livePumping.store(live && due != UINT64_MAX && dispOn, std::memory_order_relaxed);
-            const DWORD timeout = live && due != UINT64_MAX && dispOn
-                                    ? static_cast<DWORD>(due > now ? due - now : 0) : INFINITE;
-            DWORD w = WaitForMultipleObjects(2, waits, FALSE, timeout);
+            DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
             if (w == WAIT_OBJECT_0) break;
-            if (!_displayOn.load()) _keyboard.ReleaseLiveSession();
             continue;
         }
 
@@ -429,11 +408,11 @@ void TrayDaemon::MouseWorkerLoop() {
             _shm.WriteMouse(snap);
             KeyboardSnapshot kb = _keyboard.ReadSnapshot(force, !force);
             const bool kbBusy = (kb.lastError == "键盘总线忙");
-            if (live && !kbBusy) due = 0;
             if (!kbBusy) _shm.WriteKeyboard(kb);
             {
                 std::lock_guard<std::mutex> lk(_latestMouseLock);
                 _pendingMouseSnap = std::move(snap);
+                _hasPendingMouseSnap = true;
                 if (!kbBusy) {
                     _pendingKbSnap = std::move(kb);
                     _hasPendingKbSnap = true;
@@ -442,7 +421,6 @@ void TrayDaemon::MouseWorkerLoop() {
             if (_hwnd) PostMessageW(_hwnd, WM_APP_MOUSE_POLL_DONE, 0, 0);
         }
     }
-    _keyboard.ReleaseLiveSession();
 }
 
 DWORD WINAPI TrayDaemon::MouseWorkerThunk(LPVOID param) {
@@ -478,14 +456,17 @@ LRESULT TrayDaemon::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_APP_MOUSE_POLL_DONE: {
             {
                 std::lock_guard<std::mutex> lk(_latestMouseLock);
-                _lastMouse = std::move(_pendingMouseSnap);
+                if (_hasPendingMouseSnap) {
+                    _lastMouse = std::move(_pendingMouseSnap);
+                    _hasPendingMouseSnap = false;
+                }
                 if (_hasPendingKbSnap) {
                     _lastKeyboard = std::move(_pendingKbSnap);
                     _hasPendingKbSnap = false;
                 }
             }
             UpdateTrayIconAndTip(true);
-            if (!_livePumping.load(std::memory_order_relaxed)) TrimProcessMemory();
+            TrimProcessMemory();
             return 0;
         }
 
@@ -498,62 +479,14 @@ LRESULT TrayDaemon::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
                     SetTimer(_hwnd, kTimerMousePoll, (UINT)(_activeMousePollSec * 1000), nullptr);
                 }
             }
-            const bool wasKbConnected = _lastKeyboard.connected;
             SharedSnapshotShm copy{};
             if (_shm.ReadCopy(copy)) {
                 SnapshotShmClient::DecodeMouse(copy, _lastMouse);
                 SnapshotShmClient::DecodeKeyboard(copy, _lastKeyboard);
                 _keyboard.SyncPanelSnapshot(_lastKeyboard);
-                if (!wasKbConnected && _lastKeyboard.connected && _mouseQSignal.Valid()) {
-                    _wakeLightDue.store(true);
-                    SetEvent(_mouseQSignal.Get());
-                }
             }
             UpdateTrayIconAndTip(true);
-            if (!_livePumping.load(std::memory_order_relaxed)) TrimProcessMemory();
-            return 0;
-        }
-
-        case WM_APP_KB_LIVE: {
-            // This message is accepted from a non-elevated panel. It can
-            // only display a bounded lighting scene. It cannot persist one.
-            b87::Scene scene;
-            if (!b87::Unpack(wp, lp, scene) || !_mouseQSignal.Valid()) return 0;
-            if (!b87::IsDarkIdle(scene.effect)) ByKeyboardClient::ReserveEpoch();
-            {
-                std::lock_guard<std::mutex> lk(_mouseQMutex);
-                _pendingLight = scene;
-                ++_lightGeneration;
-            }
-            SetEvent(_mouseQSignal.Get());
-            return 0;
-        }
-
-        case WM_APP_COMMIT_KB_LIGHT: {
-            const auto epoch = static_cast<uint32_t>(wp);
-            if (!epoch || !_mouseQSignal.Valid()) return 0;
-            AppConfig loaded = AppConfig::Load();
-            if (loaded.loadFailed) return 0;
-            _config = std::move(loaded);
-            const auto light = ByKeyboardClient::Lighting::FromRequest(LightingRequest::FromConfig(_config, false));
-            if (!b87::IsDarkIdle(light.Preview().effect)) return 0;
-            {
-                std::lock_guard<std::mutex> lk(_mouseQMutex);
-                _pendingLight = light.Preview();
-                ++_lightGeneration;
-                _mouseQ.push([this, epoch, light]() {
-                    std::string err;
-                    if (_keyboard.ApplyLighting(light, false, err, {}, epoch)) {
-                        KeyboardSnapshot kb;
-                        if (_keyboard.LastKnownSnapshot(kb)) {
-                            _shm.WriteKeyboard(kb);
-                            if (_hwnd) PostMessageW(_hwnd, WM_APP_SYNC_FROM_PANEL, 1, 0);
-                        }
-                    }
-                });
-            }
-            SetEvent(_mouseQSignal.Get());
-            UpdateTrayIconAndTip(false);
+            TrimProcessMemory();
             return 0;
         }
 
@@ -583,8 +516,44 @@ LRESULT TrayDaemon::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
                 KillTimer(_hwnd, kTimerPowerResume);
                 EnqueueMouseRefresh(true);
                 SpawnOneShotHelper(_config.applyOnStartup ? L"--apply-saved" : L"--refresh-mb", false);
+            } else if (wp == kTimerDeviceChange) {
+                KillTimer(_hwnd, kTimerDeviceChange);
+                SharedSnapshotShm cur = {};
+                HWND panelHwnd = _shm.ReadCopy(cur) ? reinterpret_cast<HWND>((uintptr_t)cur.panelHwnd) : nullptr;
+                if (!IsPanelWindow(panelHwnd) && _mouseQSignal.Valid()) {
+                    {
+                        std::lock_guard<std::mutex> lk(_mouseQMutex);
+                        _mouseQ.push([this]() {
+                            KeyboardSnapshot lastKb;
+                            const bool hasLast = _keyboard.LastKnownSnapshot(lastKb);
+                            const bool wiredNow = ByKeyboardClient::IsWiredDevicePresent();
+                            const bool wirelessNow = ByKeyboardClient::IsWirelessReceiverPresent();
+                            const bool kbChanged =
+                                (!hasLast || !lastKb.connected || lastKb.isBluetooth) ? (wiredNow || wirelessNow)
+                                : lastKb.isWired                                      ? !wiredNow
+                                                                                      : (wiredNow || !wirelessNow);
+                            if (!kbChanged) return;
+                            KeyboardSnapshot kb = _keyboard.ReadSnapshot(true, false);
+                            if (kb.lastError == "键盘总线忙") return;
+                            _shm.WriteKeyboard(kb);
+                            {
+                                std::lock_guard<std::mutex> slk(_latestMouseLock);
+                                _pendingKbSnap = std::move(kb);
+                                _hasPendingKbSnap = true;
+                            }
+                            if (_hwnd) PostMessageW(_hwnd, WM_APP_MOUSE_POLL_DONE, 0, 0);
+                        });
+                    }
+                    SetEvent(_mouseQSignal.Get());
+                }
             }
             return 0;
+
+        case WM_DEVICECHANGE:
+            if (wp == DBT_DEVNODES_CHANGED || wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) {
+                if (_hwnd) SetTimer(_hwnd, kTimerDeviceChange, 350, nullptr);
+            }
+            return TRUE;
 
         case WM_DISPLAYCHANGE:
             _lastIconSig = UINT64_MAX;
@@ -604,21 +573,12 @@ LRESULT TrayDaemon::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             if (nextLight != _lightTaskbar || nextSig != _lastIconSig) {
                 _lightTaskbar = nextLight;
                 UpdateTrayIconAndTip(false);
-                if (!_livePumping.load(std::memory_order_relaxed)) TrimProcessMemory();
+                TrimProcessMemory();
             }
             return 0;
         }
 
         case WM_POWERBROADCAST:
-            if (wp == PBT_POWERSETTINGCHANGE && lp) {
-                const auto* info = reinterpret_cast<const POWERBROADCAST_SETTING*>(lp);
-                if (IsEqualGUID(info->PowerSetting, kDisplayStatus) && info->DataLength == sizeof(DWORD)) {
-                    const bool nowOn = info->Data[0] != 0;
-                    const bool wasOn = _displayOn.exchange(nowOn);
-                    if (!wasOn && nowOn) _wakeLightDue.store(true);
-                    if (_mouseQSignal.Valid()) SetEvent(_mouseQSignal.Get());
-                }
-            }
             if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND)
                 OnPowerResume();
             return TRUE;
@@ -640,16 +600,12 @@ LRESULT TrayDaemon::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
 void TrayDaemon::ShutdownGracefully() {
     if (!_stopEvent.Valid()) return;
     if (WaitForSingleObject(_stopEvent.Get(), 0) == WAIT_OBJECT_0) return;
-    ++_lightGeneration;
     SetEvent(_stopEvent.Get());
-    if (_displayNotify) {
-        UnregisterPowerSettingNotification(_displayNotify);
-        _displayNotify = nullptr;
-    }
 
     if (_hwnd) {
         KillTimer(_hwnd, kTimerMousePoll);
         KillTimer(_hwnd, kTimerPowerResume);
+        KillTimer(_hwnd, kTimerDeviceChange);
     }
 
     // Close ephemeral panel if open
@@ -711,14 +667,11 @@ int TrayDaemon::Run() {
             constexpr DWORD kAllow = 1; // MSGFLT_ALLOW
             pFilter(_hwnd, WM_APP_TRAY, kAllow, nullptr);
             pFilter(_hwnd, WM_APP_SYNC_FROM_PANEL, kAllow, nullptr);
-            pFilter(_hwnd, WM_APP_COMMIT_KB_LIGHT, kAllow, nullptr);
-            pFilter(_hwnd, WM_APP_KB_LIVE, kAllow, nullptr);
             if (_msgTaskbarCreated != 0) pFilter(_hwnd, _msgTaskbarCreated, kAllow, nullptr);
         }
     }
 
     _shm.SetDaemon(_hwnd, _isAdmin);
-    _displayNotify = RegisterPowerSettingNotification(_hwnd, &kDisplayStatus, DEVICE_NOTIFY_WINDOW_HANDLE);
 
     _stopEvent.Reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     _mouseQSignal.Reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
@@ -744,11 +697,6 @@ int TrayDaemon::Run() {
     SetEvent(_mouseQSignal.Get());
     if (_applySavedOnBoot && _config.applyOnStartup) {
         SpawnOneShotHelper(L"--apply-saved", false);
-    } else if (_config.applyOnStartup) {
-        // A manual tray restart should also resume a saved live colour,
-        // without reapplying fans or writing any nonvolatile keyboard settings.
-        const auto scene = ByKeyboardClient::Lighting::FromRequest(LightingRequest::FromConfig(_config, false)).Preview();
-        if (!b87::IsDarkIdle(scene.effect)) PostMessageW(_hwnd, WM_APP_KB_LIVE, b87::Pack(scene), scene.speed);
     }
 
     _activeMousePollSec = _config.mousePollIntervalSeconds;

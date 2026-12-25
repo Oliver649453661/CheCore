@@ -103,7 +103,6 @@ private:
         CID_LIGHT_KB_SWATCH_6,
         CID_LIGHT_KB_SWATCH_7,
         CID_LIGHT_KB_BRI_SLIDER,
-        CID_KB_SAVE_FLASH,
         CID_KB_SYNC_BTN,
         CID_KB_ENABLE_TOGGLE,
         CID_KB_MODE_0,
@@ -408,21 +407,11 @@ private:
     std::queue<std::function<void()>> _mbQ;
     std::optional<AppConfig> _pendingConfig;
     UniqueHandle _mbQSignal;
-    struct KbRamPreviewReq {
-        b87::Scene scene{};
-        uint64_t gen = 0;
-    };
     bool _hasCoalescedLight = false;
     LightingRequest _coalescedLightReq;
     std::string _coalescedLightLabel;
     uint64_t _coalescedLightGen = 0;
     uint64_t _coalescedKbGen = 0;
-    bool _hasCoalescedKbPreview = false;
-    KbRamPreviewReq _coalescedKbPreview{};
-    ULONGLONG _kbCommitDue = 0;
-    bool _kbCommitPending = false;
-    bool _kbSaving = false;
-    std::string _kbCommitLabel;
     std::atomic<uint64_t> _lightWriteGen{0};
     std::atomic<uint64_t> _kbLightGen{0};
     std::atomic<bool> _mbRefreshPending{false};
@@ -442,7 +431,7 @@ private:
     std::atomic<bool> _mouseForceRescan{false};
     std::atomic<uint64_t> _mouseWriteGen{0};
     std::atomic<bool> _kbRefreshPending{false};
-    std::atomic<bool> _kbWiredCheckPending{false};
+    std::atomic<bool> _kbTransportCheckPending{false};
     std::atomic<bool> _kbForceRescan{false};
     std::atomic<uint64_t> _kbWriteGen{0};
     std::atomic<uint64_t> _kbSettingGen{0};
@@ -524,15 +513,9 @@ private:
 
     // Hardware dispatches
     void QueueConfigSave();
-    void SaveKeyboardLighting();
     void SendLighting(const LightingRequest& request, const std::string& label, uint64_t gen, uint64_t kbGen);
     void DispatchLighting(bool saveFlash, const std::string& okLabel, bool touchMb = true, bool touchRam = true,
-                          bool touchKb = true, bool commitKb = false);
-    bool CanKbLivePreview() const;
-    void QueueKbRamPreview(const b87::Scene& scene);
-    void PreviewKbBrightness(int percent);
-    void FlushPendingKbCommit();
-    void HandOffKbCommitToDaemon();
+                          bool touchKb = true);
     void ApplyKeyboardSettings(int sleepMinutes, bool knobLightingMode, bool winKeyLocked, int debounceLevel,
                                const std::string& label);
     void DispatchFanProfile(const std::string& profId, const std::string& label);

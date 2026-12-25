@@ -13,9 +13,8 @@ KeyboardSnapshot HardwareHub::ReadKeyboardSnapshot(bool forceRescan, bool respec
     return _keyboard.ReadSnapshot(forceRescan, respectUserIdle);
 }
 
-void HardwareHub::SeedKeyboardSnapshot(const KeyboardSnapshot& snap, const std::string& fallbackHex,
-                                       int fallbackBrightness, const std::string& fallbackMode) {
-    _keyboard.SeedFromSnapshot(snap, fallbackHex, fallbackBrightness, fallbackMode);
+void HardwareHub::SeedKeyboardSnapshot(const KeyboardSnapshot& snap) {
+    _keyboard.SeedFromSnapshot(snap);
 }
 
 SystemSnapshot HardwareHub::ReadMotherboardSnapshot(bool forceRescan) {
@@ -113,7 +112,7 @@ LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req, ByKey
     // Pure keyboard update: skip IT5701 and SMBus completely.
     if (!req.touchMb && !req.touchRam && req.touchKb) {
         res.kbAttempted = true;
-        res.kbOk = _keyboard.ApplyLighting(keyboard, req.saveKeyboardFlash, res.kbError, kbCancel);
+        res.kbOk = _keyboard.ApplyLighting(keyboard, res.kbError, kbCancel);
         return res;
     }
 
@@ -129,17 +128,16 @@ LightingApplyResult HardwareHub::ApplyLighting(const LightingRequest& req, ByKey
     struct KbLightTask {
         ByKeyboardClient* ctrl;
         const ByKeyboardClient::Lighting* light;
-        bool save;
         ByKeyboardClient::CancelToken cancel;
         bool attempted = false;
         bool ok = false;
         std::string err;
-    } kbTask{ &_keyboard, &keyboard, req.saveKeyboardFlash, kbCancel, false, false, {} };
+    } kbTask{ &_keyboard, &keyboard, kbCancel, false, false, {} };
 
     auto kbProc = [](LPVOID p) -> DWORD WINAPI {
         auto* t = static_cast<KbLightTask*>(p);
         std::string err;
-        t->ok = t->ctrl->ApplyLighting(*t->light, t->save, err, t->cancel);
+        t->ok = t->ctrl->ApplyLighting(*t->light, err, t->cancel);
         if (!t->cancel.Cancelled() && (t->ok || err != "键盘未连接")) {
             t->attempted = true;
             t->err = std::move(err);

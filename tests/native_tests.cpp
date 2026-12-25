@@ -121,62 +121,15 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         cancelGen.store(8);
         REQUIRE((ByKeyboardClient::CancelToken{&cancelGen, 7}).Cancelled());
 
-        // Guard both active previews and already-released last frames, including across clients.
-        REQUIRE(b87::WriteReadyAt(0, 0, false) == 0);
-        REQUIRE(b87::WriteReadyAt(100, 0, false) >= 2110);
-        REQUIRE(b87::WriteReadyAt(100, 0, true) == b87::WriteReadyAt(100, 0, false));
-        REQUIRE(b87::WriteReadyAt(100, 2700, false) == 3360);
-        REQUIRE(b87::WriteReadyAt(100, 2700, true) == 2940);
-
-        context = "B87 preview hue, per-key framing and interrupted transitions";
-        const auto red = b87::MakeScene(1, {239, 68, 68}, 4, 3);
-        const auto blue = b87::MakeScene(1, {37, 99, 235}, 4, 3);
-        const auto wave = b87::MakeScene(11, {}, 3, 3);
-        const auto stars = b87::MakeScene(8, {168, 85, 247}, 4, 3);
-        const auto r = b87::Render(red, 0), b = b87::Render(blue, 0);
-        const auto w = b87::Render(wave, 0), s = b87::Render(stars, 120);
-        REQUIRE(b87::IsSolid(r) && b87::IsSolid(b));
-        REQUIRE(!b87::IsSolid(w) && !b87::IsSolid(s));
-        REQUIRE(w != b87::Render(wave, 500) && s != b87::Render(stars, 500));
-        REQUIRE(b87::Render(b87::MakeScene(7, red.color, 4, 3), 100) == b87::Frame{});
-        REQUIRE(b87::Render(b87::MakeScene(12, red.color, 4, 3), 100) == b87::Frame{});
-        REQUIRE(b87::Render(b87::MakeScene(11, {}, 0, 3), 0) == b87::Frame{});
-        REQUIRE(b87::Blend(r, w, 0) == r && b87::Blend(r, w, 1) == w);
-        const auto mid = b87::Blend(r, w, 0.55);
-        REQUIRE(b87::Blend(mid, s, 0) == mid && b87::Blend(mid, s, 1) == s);
-        auto previous = r;
-        for (int step = 1; step <= 64; ++step) {
-            const double progress = double(step) / 64;
-            const auto mix = b87::Blend(r, b, progress);
-            REQUIRE(b87::IsSolid(mix) && mix.front() != b87::Rgb{});
-            REQUIRE(mix[0][0] <= previous[0][0] && mix[0][1] >= previous[0][1] && mix[0][2] >= previous[0][2]);
-            previous = mix;
-            const auto patterned = b87::Blend(w, s, progress);
-            REQUIRE(patterned != b87::Frame{} && !b87::IsSolid(patterned));
-            b87::Frame encoded{};
-            const auto message = b87::EncodeGroups(patterned, &encoded);
-            REQUIRE(message.size <= 190 && message.size > 0);
-            std::array<bool, 126> seen{};
-            b87::Frame unpacked{};
-            size_t groups = 0;
-            for (size_t pos = 0; pos < message.size;) {
-                REQUIRE(pos + 4 <= message.size);
-                const b87::Rgb value{message.bytes[pos], message.bytes[pos+1], message.bytes[pos+2]};
-                const auto count = message.bytes[pos+3];
-                pos += 4;
-                REQUIRE(value != b87::Rgb{} && count && pos + count <= message.size);
-                for (unsigned k = 0; k < count; ++k) {
-                    const auto slot = message.bytes[pos++];
-                    REQUIRE(slot < seen.size() && !seen[slot]);
-                    seen[slot] = true;
-                    unpacked[slot] = value;
-                }
-                ++groups;
-            }
-            REQUIRE(groups <= b87::kMaxGroups && unpacked == encoded);
-            for (size_t k = 0; k < patterned.size(); ++k)
-                REQUIRE((patterned[k] == b87::Rgb{}) == !seen[k]);
-        }
+        // Guard both post-alert RAM settle and back-to-back flash writes.
+        REQUIRE(ByKeyboardClient::WriteReadyAt(0, 0, false) == 0);
+        REQUIRE(ByKeyboardClient::WriteReadyAt(100, 0, false) >= 2110);
+        REQUIRE(ByKeyboardClient::WriteReadyAt(100, 0, true) == ByKeyboardClient::WriteReadyAt(100, 0, false));
+        REQUIRE(ByKeyboardClient::WriteReadyAt(100, 2700, false) == 3420);
+        REQUIRE(ByKeyboardClient::WriteReadyAt(100, 2700, true) == 2960);
+        REQUIRE(ByKeyboardClient::IsSpectrumEffect(3) && ByKeyboardClient::IsSpectrumEffect(11) &&
+                !ByKeyboardClient::IsSpectrumEffect(1) && !ByKeyboardClient::IsSpectrumEffect(7) &&
+                !ByKeyboardClient::IsSpectrumEffect(8) && !ByKeyboardClient::IsSpectrumEffect(12));
 
         // SeedFromSnapshot hydrates fresh ephemeral panel instances without touching USB HID
         ByKeyboardClient seededClient;
@@ -186,38 +139,20 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         seedSnap.effectId = 1;
         seedSnap.brightness = 4;
         seedSnap.activeColorHex = "#EF4444";
-        seededClient.SeedFromSnapshot(seedSnap, "#EF4444", 100, "Static");
+        seededClient.SeedFromSnapshot(seedSnap);
         KeyboardSnapshot readBackSeed;
         REQUIRE(seededClient.LastKnownSnapshot(readBackSeed) && readBackSeed.activeColorHex == "#EF4444");
 
-        // Volatile RAM solid & per-key packet encoding (0x88 sub=2 / sub=1)
-        auto ramSolid = ByKeyboardClient::BuildRamSolidPacket(0x38, 0xBD, 0xF8);
-        REQUIRE(ramSolid[0] == 0x13 && ramSolid[1] == 0x88 && ramSolid[2] == 1 && ramSolid[3] == 0 &&
-                ramSolid[4] == 0x23 && ramSolid[5] == 0x38 && ramSolid[6] == 0xBD && ramSolid[7] == 0xF8 &&
-                ramSolid[19] == ByKeyboardClient::Checksum(std::span<const uint8_t>(ramSolid.data(), 19)));
-        const std::array<uint8_t, 10> row10 = {7, 13, 19, 25, 31, 37, 43, 49, 55, 61};
-        b87::Frame alert{}, encoded{};
-        for (auto slot : row10) alert[slot] = {0xEF, 0x44, 0x44};
-        const auto alertMsg = ByKeyboardClient::BuildRamMessage(alert, encoded);
-        const auto& ap = alertMsg.packets[0];
-        REQUIRE(encoded == alert && alertMsg.count == 1 && ap[1] == 0x88 && ap[4] == 0x1E);
-        REQUIRE(ap[5] == 0xEF && ap[8] == 10 && ap[9] == 7 && ap[18] == 61);
-        for (const auto& frame : {r, w, s, mid, alert, b87::Frame{}}) {
-            const auto msg = ByKeyboardClient::BuildRamMessage(frame, encoded);
-            const auto usb = ByKeyboardClient::BuildWiredRamFrame(frame);
-            const bool solid = b87::IsSolid(frame);
-            REQUIRE(usb[0] == 6 && usb[1] == 8 && usb[2] == (solid ? 2 : 0) && usb[4] == 1);
-            REQUIRE((usb[6] + 256 * usb[7]) == (solid ? 3 : 378));
-            REQUIRE(!std::memcmp(usb.data()+8, frame.data(), solid ? 3 : 378));
-            REQUIRE(msg.count && msg.count <= msg.packets.size());
-            REQUIRE(encoded == frame);
-            for (size_t i = 0; i < msg.count; ++i) {
-                const auto& pkt = msg.packets[i];
-                REQUIRE(pkt[0] == 0x13 && pkt[1] == 0x88 && pkt[2] == msg.count && pkt[3] == i);
-                REQUIRE((pkt[4] >> 4) == (solid ? 2 : 1) && (pkt[4] & 15) <= 14);
-                REQUIRE(pkt[19] == ByKeyboardClient::Checksum(std::span(pkt).first(19)));
-            }
-        }
+        // Volatile RAM number-row packet encoding (mouse low-battery alert only: 1 atomic 2.4G packet / wired 0x08)
+        const auto ap = ByKeyboardClient::BuildRamNumberRowPacket(0xEF, 0x44, 0x44);
+        REQUIRE(ap[0] == 0x13 && ap[1] == 0x88 && ap[2] == 1 && ap[3] == 0 && ap[4] == 0x1E);
+        REQUIRE(ap[5] == 0xEF && ap[6] == 0x44 && ap[7] == 0x44 && ap[8] == 10 && ap[9] == 7 && ap[18] == 61);
+        REQUIRE(ap[19] == ByKeyboardClient::Checksum(std::span<const uint8_t>(ap.data(), 19)));
+        const auto usbAlert = ByKeyboardClient::BuildWiredRamNumberRowFrame(0xEF, 0x44, 0x44);
+        REQUIRE(usbAlert[0] == 6 && usbAlert[1] == 8 && usbAlert[2] == 0 && usbAlert[4] == 1);
+        REQUIRE((usbAlert[6] + 256 * usbAlert[7]) == 378);
+        REQUIRE(usbAlert[8 + 7 * 3] == 0xEF && usbAlert[8 + 7 * 3 + 1] == 0x44 && usbAlert[8 + 7 * 3 + 2] == 0x44);
+        REQUIRE(usbAlert[8 + 61 * 3] == 0xEF && usbAlert[8] == 0 && usbAlert[8 + 1] == 0 && usbAlert[8 + 2] == 0);
 
         std::array<uint8_t, ByKeyboardClient::kLedConfigLen> cfg{};
         cfg[3] = 3;    // debounce level 4
@@ -283,26 +218,7 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         REQUIRE(ByKeyboardClient::PatchLedAndPalette(cfg, palSpan, true, "Wave", 0x11, 0x22, 0x33, 100, 5, palChanged));
         REQUIRE(!palChanged && cfg[10] == 11 && cfg[56 + 22] == 4 && cfg[57 + 22] == 0x47);
 
-        context = "B87 live IPC, native write policy and colour slots";
-        for (int effect : {0, 1, 2, 3, 7, 8, 11, 12}) {
-            const auto scene = b87::MakeScene(effect, {91, 173, 249}, 4, 3);
-            b87::Scene decoded{};
-            REQUIRE(b87::Unpack(b87::Pack(scene), scene.speed, decoded) && decoded == scene);
-            REQUIRE(!b87::Unpack(b87::Pack(scene), 5, decoded));
-            REQUIRE(b87::NeedsWrite(scene, true));
-            REQUIRE(b87::NeedsWrite(scene, false) == (effect == 7 || effect == 12));
-        }
-        b87::Scene invalid{};
-        REQUIRE(!b87::Unpack(0x06000000, 4, invalid) && !b87::Unpack(1ull << 32, 1, invalid));
-        b87::Scene offNorm{};
-        REQUIRE(b87::Unpack(0x00112233, 3, offNorm) && offNorm.effect == 0 && offNorm.color == b87::Rgb{} &&
-                offNorm.speed == 0);
-        const auto bluePeakWave = b87::Render({11, {0, 0, 200}, 3}, 99999);
-        REQUIRE(bluePeakWave != b87::Frame{});
-        REQUIRE(b87::SameOutput(red, b87::MakeScene(1, red.color, 4, 0)));
-        REQUIRE(!b87::SameOutput(wave, b87::MakeScene(11, {}, 3, 1)));
-        REQUIRE(b87::FrameInterval(red, false) >= 750 && b87::FrameInterval(red, false) < 1000);
-        REQUIRE(b87::FrameInterval(wave, false) >= 80);
+        context = "B87 native palette slot reuse and snapshot sync";
         auto alt = wiredPal;
         const size_t amber = 8 * 21 + 4 * 3;
         alt[amber] = 0xF5; alt[amber+1] = 0x9E; alt[amber+2] = 0x0B;
@@ -317,7 +233,7 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         REQUIRE(ByKeyboardClient::DecodeLedConfig(cfg, alt, noPalKb, &knownCol) && knownCol &&
                 !noPalKb.activeColorHex.empty());
 
-        // Waking a sleeping B87 via panel snapshot must hydrate daemon's cached snapshot
+        // Waking or sleeping a B87 via panel snapshot must hydrate daemon's cached snapshot
         ByKeyboardClient wakeClient;
         KeyboardSnapshot wakeSnap;
         wakeSnap.connected = true;
@@ -342,6 +258,14 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         slotChangedNoPal.colorSlot = 6;
         wakeClient.SyncPanelSnapshot(slotChangedNoPal);
         REQUIRE(wakeClient.LastKnownSnapshot(afterWake) && afterWake.activeColorHex.empty());
+        // Transition to asleep or offline updates cached snapshot cleanly
+        KeyboardSnapshot sleepSnap = wakeSnap;
+        sleepSnap.connected = false;
+        sleepSnap.asleep = true;
+        wakeClient.SyncPanelSnapshot(sleepSnap);
+        REQUIRE(wakeClient.LastKnownSnapshot(afterWake) && !afterWake.connected && afterWake.asleep);
+        wakeClient.SyncPanelSnapshot(KeyboardSnapshot{});
+        REQUIRE(!wakeClient.LastKnownSnapshot(afterWake));
 
         // Bus-targeted lighting requests and status summaries
         AppConfig lcfg;
@@ -570,7 +494,7 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         REQUIRE(view._brushes.finish == redShell);
     }
 
-    context = "keyboard panel queues previews independently of board persistence";
+    context = "keyboard panel coalesces native onboard writes and refreshes transport cleanly";
     {
         // Use only a private message-only window and an unserviced queue. No daemon,
         // HID session, settings file, or external notification is involved.
@@ -583,83 +507,68 @@ bool D2dPanelApp::SelfTest(std::string& report) {
         ui.SyncLiveSlidersFromState();
         REQUIRE(ui.InitGraphics() && ui.LayoutAndPaint(false));
         ui._mbQSignal.Reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        ui._mouseQSignal.Reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
         ui._hwnd = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
-        REQUIRE(ui._hwnd && ui._mbQSignal.Valid());
+        REQUIRE(ui._hwnd && ui._mbQSignal.Valid() && ui._mouseQSignal.Valid());
         ui._demo = false;
-        REQUIRE(ui.CanKbLivePreview());
+
+        // Every mode/color edit coalesces directly into a native keyboard lighting request.
         ui.HandleClick(CID_KB_MODE_3);
-        REQUIRE(ui._hasCoalescedKbPreview && !ui._hasCoalescedLight && !ui._kbCommitPending);
-        REQUIRE(ui._coalescedKbPreview.scene.effect == 11);
+        REQUIRE(ui._hasCoalescedLight && ui._coalescedLightReq.touchKb && !ui._coalescedLightReq.touchMb);
+        REQUIRE(ui._coalescedLightReq.kbMode == "Wave");
         const auto waveGen = ui._kbLightGen.load();
         ui.HandleClick(CID_KB_MODE_2);
-        REQUIRE(ui._coalescedKbPreview.scene.effect == 8 && ui._kbLightGen.load() != waveGen);
+        REQUIRE(ui._coalescedLightReq.kbMode == "Twinkle" && ui._kbLightGen.load() != waveGen);
         ui.HandleClick(CID_KB_SWATCH_4);
-        REQUIRE(ui._coalescedKbPreview.scene.effect == 8);
-        REQUIRE((ui._coalescedKbPreview.scene.color == b87::Rgb{0x22, 0xC5, 0x5E}));
-        ui.FlushPendingKbCommit();
-        ui.HandOffKbCommitToDaemon();
-        REQUIRE(!ui._kbCommitPending && !ui._hasCoalescedLight && ui._mbQ.empty());
+        REQUIRE(ui._coalescedLightReq.kbMode == "Twinkle" && ui._coalescedLightReq.kbColorHex == "#22C55E");
         ui.HandleClick(CID_KB_MODE_1);
-        REQUIRE(ui._kbCommitPending && ui._coalescedKbPreview.scene.effect == 7);
-        ui.FlushPendingKbCommit();
-        REQUIRE(ui._kbCommitPending && !ui._hasCoalescedLight);
-        ui._kbCommitDue = 0;
-        ui.FlushPendingKbCommit();
-        REQUIRE(!ui._kbCommitPending && ui._hasCoalescedLight && ui._coalescedLightReq.touchKb);
-        REQUIRE(!ui._hasCoalescedKbPreview && ui._coalescedLightReq.kbMode == "Ripple");
+        REQUIRE(ui._coalescedLightReq.kbMode == "Ripple" && ui._mbQ.empty());
+        // Clicking a swatch on Wave switches back to Static so the chosen hue takes effect.
         ui.HandleClick(CID_KB_MODE_3);
         ui.HandleClick(CID_KB_SWATCH_6);
-        REQUIRE(!ui._hasCoalescedLight && ui._coalescedKbPreview.scene.effect == 1);
-        REQUIRE((ui._coalescedKbPreview.scene.color == b87::Rgb{0xEF, 0x44, 0x44}));
+        REQUIRE(ui._coalescedLightReq.kbMode == "Static" && ui._coalescedLightReq.kbColorHex == "#EF4444");
+        // Synced motherboard edit coalesces both motherboard and keyboard buses.
         ui._config.syncKbWithMotherboard = true;
         ui._config.mbMode = "Wave";
         ui._config.mbBrightness = 50;
         ui._hexEditText = "123456";
         ui.ApplyTypedHex();
-        REQUIRE(ui._config.mbMode == "Static" && ui._coalescedKbPreview.scene.effect == 1);
-        REQUIRE(!ui._kbCommitPending && ui._coalescedLightReq.touchMb && !ui._coalescedLightReq.touchKb);
-        REQUIRE((ui._coalescedKbPreview.scene.color == b87::Rgb{9, 26, 43}));
-        ui._kbCommitDue = 0;
-        ui.FlushPendingKbCommit();
-        REQUIRE(!ui._kbCommitPending && !ui._coalescedLightReq.touchKb);
-        ui.PreviewKbBrightness(25);
-        REQUIRE(ui._coalescedLightReq.touchMb && !ui._coalescedLightReq.touchKb);
-        REQUIRE((ui._coalescedKbPreview.scene.color == b87::Rgb{5, 13, 22}));
-        REQUIRE(ui.Hit(CID_KB_SAVE_FLASH) && ui.Hit(CID_KB_SAVE_FLASH)->enabled);
-        ui.HandleClick(CID_KB_SAVE_FLASH);
-        REQUIRE(ui._kbSaving && !ui._kbCommitPending && ui._mbQ.size() == 1);
-        REQUIRE(!ui._hasCoalescedKbPreview && ui._hasCoalescedLight && !ui._coalescedLightReq.touchKb);
-        // Independent keyboard preview must not orphan pending board/RAM coalesced generation
-        ui.QueueKbRamPreview(b87::MakeScene(1, {0x38, 0xBD, 0xF8}, 4, 3));
-        REQUIRE(ui._hasCoalescedKbPreview && ui._hasCoalescedLight &&
-                ui._coalescedLightGen == ui._lightWriteGen.load());
-        // Hydrated 2.4G keyboard tab switch must NOT trigger cold HID refresh; wired schedules off-thread presence check
-        ui._mouseQSignal.Reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        REQUIRE(ui._config.mbMode == "Static" && ui._coalescedLightReq.touchMb && ui._coalescedLightReq.touchKb);
+        REQUIRE(ui._coalescedLightReq.mbColorHex == "#123456");
+        // Explicit motherboard flash save preserves any pending keyboard update in _coalescedLightReq.
+        ui.DispatchLighting(true, "已写入主板闪存", true, false, false);
+        REQUIRE(ui._mbQ.size() == 1 && ui._hasCoalescedLight && !ui._coalescedLightReq.touchMb &&
+                ui._coalescedLightReq.touchKb);
+        // Both hydrated 2.4G and wired tab switches use pure OS metadata checks (zero RF / USB Feature IO);
+        // only disconnected/asleep or Bluetooth states trigger an active HID refresh.
         ui._kbRefreshPending = false;
-        ui._kbWiredCheckPending = false;
+        ui._kbTransportCheckPending = false;
         ui._snap.keyboard.connected = true;
         ui._snap.keyboard.isWired = false;
         ui._snap.keyboard.isBluetooth = false;
         ui.SelectPage(Page::Lighting);
-        REQUIRE(!ui._kbRefreshPending && !ui._kbWiredCheckPending);
+        REQUIRE(!ui._kbRefreshPending && ui._kbTransportCheckPending);
+        ui._kbTransportCheckPending = false;
         ui._snap.keyboard.isWired = true;
         ui.SelectPage(Page::Keyboard);
-        REQUIRE(!ui._kbRefreshPending && ui._kbWiredCheckPending);
+        REQUIRE(!ui._kbRefreshPending && ui._kbTransportCheckPending);
+        ui._kbTransportCheckPending = false;
+        ui._snap.keyboard.connected = false;
         ui._snap.keyboard.isWired = false;
-        ui.HandleClick(CID_KB_SAVE_FLASH);
-        REQUIRE(ui._mbQ.size() == 1);
-        // External CLI reload cancels pending Ripple/Reactive delayed commit timer
-        ui._snap.keyboard.isBluetooth = false;
-        ui.HandleClick(CID_KB_MODE_1);
-        REQUIRE(ui._kbCommitPending);
-        auto cliSaved = ui._config;
-        cliSaved.kbMode = "Static";
-        cliSaved.kbColorHex = "#38BDF8";
-        ui.AcceptSavedLighting(cliSaved, ui._lightWriteGen.load());
-        REQUIRE(!ui._kbCommitPending && ui._kbCommitLabel.empty());
+        ui.SelectPage(Page::Lighting);
+        REQUIRE(ui._kbRefreshPending && !ui._kbTransportCheckPending);
+        ui._kbRefreshPending = false;
+        ui._snap.keyboard.connected = true;
+        ui._snap.keyboard.isWired = false;
+        ui.SelectPage(Page::Keyboard);
+        REQUIRE(!ui._kbRefreshPending && ui._kbTransportCheckPending);
+        // Synced Pulse / ColorCycle renders cleanly on Keyboard page with no crash or overlap.
+        ui._config.syncKbWithMotherboard = true;
+        ui._config.mbMode = "Pulse";
+        REQUIRE(ui.LayoutAndPaint(false));
+        ui._config.mbMode = "ColorCycle";
+        REQUIRE(ui.LayoutAndPaint(false));
 
-        ui._snap.keyboard.isBluetooth = true;
-        REQUIRE(!ui.CanKbLivePreview());
         ui._demo = true;
         DestroyWindow(ui._hwnd);
         ui._hwnd = nullptr;

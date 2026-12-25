@@ -8,7 +8,6 @@
 #include <atomic>
 #include <functional>
 #include <mutex>
-#include <optional>
 #include <queue>
 
 namespace checore {
@@ -53,15 +52,10 @@ private:
     std::atomic<bool> _mouseRefreshPending{ false };
     std::atomic<bool> _mouseForceRescan{ false };
     UniqueHandle _mouseWorkerThread;
-    std::optional<b87::Scene> _pendingLight;
-    std::atomic<uint64_t> _lightGeneration{0};
-    std::atomic<bool> _displayOn{true};
-    std::atomic<bool> _wakeLightDue{false};
-    std::atomic<bool> _livePumping{false};
     int _activeMousePollSec = 45;
-    HPOWERNOTIFY _displayNotify = nullptr;
     std::mutex _latestMouseLock;
     MouseSnapshot _pendingMouseSnap;
+    bool _hasPendingMouseSnap = false;
     KeyboardSnapshot _pendingKbSnap;
     bool _hasPendingKbSnap = false;
 

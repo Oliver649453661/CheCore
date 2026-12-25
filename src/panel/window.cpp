@@ -1,4 +1,5 @@
 #include "panel/app.hpp"
+#include <dbt.h>
 #include <windowsx.h>
 #include <cmath>
 
@@ -261,6 +262,13 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         HandleChar((wchar_t)wp);
         return 0;
 
+    case WM_DEVICECHANGE:
+        if (!_demo && !_closing &&
+            (wp == DBT_DEVNODES_CHANGED || wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE)) {
+            if (_hwnd) SetTimer(_hwnd, kTimerDeviceChange, 350, nullptr);
+        }
+        return TRUE;
+
     case WM_TIMER: {
         if (wp == kTimerAnim) {
             if (_selectionAnimating && !_paintQueued) {
@@ -278,13 +286,24 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             if (_page == Page::Keyboard) {
                 if (!_snap.keyboard.connected || _snap.keyboard.isBluetooth) {
                     _kbRefreshPending = true;
-                    SetEvent(_mouseQSignal.Get());
-                } else if (_snap.keyboard.isWired) {
-                    _kbWiredCheckPending = true;
-                    SetEvent(_mouseQSignal.Get());
+                } else {
+                    _kbTransportCheckPending = true;
                 }
+                SetEvent(_mouseQSignal.Get());
             } else {
                 _mouseRefreshPending = true;
+                SetEvent(_mouseQSignal.Get());
+            }
+            return 0;
+        }
+        if (wp == kTimerDeviceChange) {
+            KillTimer(_hwnd, kTimerDeviceChange);
+            if (!_demo && !_closing && _mouseQSignal.Valid()) {
+                if (!_snap.keyboard.connected || _snap.keyboard.isBluetooth) {
+                    _kbRefreshPending = true;
+                } else {
+                    _kbTransportCheckPending = true;
+                }
                 SetEvent(_mouseQSignal.Get());
             }
             return 0;
@@ -304,10 +323,6 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
                 _tooltipShown = true;
                 RequestPaint();
             }
-            return 0;
-        }
-        if (wp == kTimerKbCommit) {
-            FlushPendingKbCommit();
             return 0;
         }
         if (wp == kTimerIdleTrim) {
@@ -336,7 +351,7 @@ LRESULT D2dPanelApp::HandleMessage(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         KillTimer(hw, kTimerHoverTip);
         KillTimer(hw, kTimerIdleTrim);
         KillTimer(hw, kTimerDeepHibernate);
-        KillTimer(hw, kTimerKbCommit);
+        KillTimer(hw, kTimerDeviceChange);
         {
             std::lock_guard<std::mutex> lk(_uiSyncLock);
             _hwnd = nullptr;
@@ -360,13 +375,7 @@ int D2dPanelApp::RunInteractive() {
     }
     _shm.OpenOrCreate(false);
     if (!_shm.ReadIntoSnapshot(_snap)) _snap.isAdmin = IsAdministrator();
-    {
-        const bool kbOn = _config.lightsEnabled && _config.kbEnabled;
-        const std::string& fbHex = _config.syncKbWithMotherboard ? _config.mbColorHex : _config.kbColorHex;
-        const int fbBri = kbOn ? (_config.syncKbWithMotherboard ? _config.mbBrightness : _config.kbBrightness) : 0;
-        const std::string& fbMode = _config.syncKbWithMotherboard ? _config.mbMode : _config.kbMode;
-        _hub.SeedKeyboardSnapshot(_snap.keyboard, fbHex, fbBri, fbMode);
-    }
+    _hub.SeedKeyboardSnapshot(_snap.keyboard);
     bool autoStartCached = false;
     {
         SharedSnapshotShm cur = {};
@@ -482,9 +491,6 @@ int D2dPanelApp::RunInteractive() {
         if (!_pendingConfig->Save(error)) OutputDebugStringA(error.c_str());
         _pendingConfig.reset();
     }
-    // A queued save and final RAM frame must complete before the tray reads
-    // the final choice. The flyout is already hidden at this point.
-    HandOffKbCommitToDaemon();
     NotifyDaemonSync(true);
 
     // Forward Quit / Elevate requests cleanly to resident daemon
